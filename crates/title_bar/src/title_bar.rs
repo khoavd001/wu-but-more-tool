@@ -1,4 +1,5 @@
 mod application_menu;
+mod flutter_run;
 mod onboarding_banner;
 mod title_bar_settings;
 mod update_version;
@@ -283,6 +284,9 @@ pub struct TitleBar {
     _subscriptions: Vec<Subscription>,
     banner: Option<Entity<OnboardingBanner>>,
     update_version: Entity<UpdateVersion>,
+    run_labels: Vec<String>,
+    run_selected: Option<String>,
+    run_configs_loaded: bool,
 }
 
 impl Render for TitleBar {
@@ -427,6 +431,7 @@ impl Render for TitleBar {
                 .pr_1()
                 .gap_1()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(self.render_flutter_run(window, cx))
                 .child(self.update_version.clone())
                 .into_any_element(),
         );
@@ -550,6 +555,9 @@ impl TitleBar {
             _subscriptions: subscriptions,
             banner,
             update_version,
+            run_labels: Vec::new(),
+            run_selected: None,
+            run_configs_loaded: false,
         };
         if let Some(multi_workspace) = multi_workspace {
             this.observe_multi_workspace(&multi_workspace, cx);
