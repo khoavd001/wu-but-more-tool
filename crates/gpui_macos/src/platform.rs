@@ -255,6 +255,9 @@ impl MacPlatform {
             cursor_visible: Arc::new(AtomicBool::new(true)),
             system_notifications: crate::system_notifications::SystemNotificationState::new(),
         });
+        if !headless {
+            crate::webview::start();
+        }
         Self(state, marker)
     }
 

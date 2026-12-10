@@ -1,4 +1,5 @@
 mod app_menus;
+mod flutter_device;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_only_instance;
 #[cfg(target_os = "macos")]
@@ -495,6 +496,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             }
         });
 
+        let flutter_device = cx.new(|cx| flutter_device::FlutterDevice::new(workspace, cx));
         let cursor_position =
             cx.new(|_| go_to_line::cursor_position::CursorPosition::new(workspace));
         let line_ending_indicator =
@@ -506,6 +508,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             status_bar.add_left_item(active_file_name, window, cx);
             status_bar.add_left_item(git_blame_status, window, cx);
             status_bar.add_left_item(activity_indicator, window, cx);
+            status_bar.add_right_item(flutter_device, window, cx);
             status_bar.add_right_item(active_buffer_encoding, window, cx);
             status_bar.add_right_item(active_buffer_language, window, cx);
             status_bar.add_right_item(active_toolchain_language, window, cx);
