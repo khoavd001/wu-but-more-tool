@@ -143,6 +143,7 @@ pub trait PanelHandle: Send + Sync {
             DockPosition::Left,
             DockPosition::Bottom,
             DockPosition::Right,
+            DockPosition::Top,
         ]
         .into_iter()
         .filter(|position| self.position_is_valid(*position, cx))
@@ -328,6 +329,7 @@ pub enum DockPosition {
     Left,
     Bottom,
     Right,
+    Top,
 }
 
 impl From<settings::DockPosition> for DockPosition {
@@ -336,6 +338,7 @@ impl From<settings::DockPosition> for DockPosition {
             settings::DockPosition::Left => Self::Left,
             settings::DockPosition::Bottom => Self::Bottom,
             settings::DockPosition::Right => Self::Right,
+            settings::DockPosition::Top => Self::Top,
         }
     }
 }
@@ -346,6 +349,7 @@ impl Into<settings::DockPosition> for DockPosition {
             Self::Left => settings::DockPosition::Left,
             Self::Bottom => settings::DockPosition::Bottom,
             Self::Right => settings::DockPosition::Right,
+            Self::Top => settings::DockPosition::Top,
         }
     }
 }
@@ -366,6 +370,7 @@ impl DockPosition {
             Self::Left => "Left",
             Self::Bottom => "Bottom",
             Self::Right => "Right",
+            Self::Top => "Top",
         }
     }
 
@@ -374,6 +379,7 @@ impl DockPosition {
             Self::Left => t!("Close Left Dock"),
             Self::Bottom => t!("Close Bottom Dock"),
             Self::Right => t!("Close Right Dock"),
+            Self::Top => t!("Close Top Dock"),
         }
     }
 
@@ -382,13 +388,14 @@ impl DockPosition {
             Self::Left => t!("Dock Left"),
             Self::Bottom => t!("Dock Bottom"),
             Self::Right => t!("Dock Right"),
+            Self::Top => t!("Dock Top"),
         }
     }
 
     pub fn axis(&self) -> Axis {
         match self {
             Self::Left | Self::Right => Axis::Horizontal,
-            Self::Bottom => Axis::Vertical,
+            Self::Bottom | Self::Top => Axis::Vertical,
         }
     }
 }
@@ -679,6 +686,7 @@ impl Dock {
                             DockPosition::Left => &workspace.left_dock,
                             DockPosition::Bottom => &workspace.bottom_dock,
                             DockPosition::Right => &workspace.right_dock,
+                            DockPosition::Top => &workspace.top_dock,
                         }
                         .clone()
                     }) else {
@@ -1306,6 +1314,7 @@ impl Dock {
             DockPosition::Left => crate::ToggleLeftDock.boxed_clone(),
             DockPosition::Bottom => crate::ToggleBottomDock.boxed_clone(),
             DockPosition::Right => crate::ToggleRightDock.boxed_clone(),
+            DockPosition::Top => crate::ToggleTopDock.boxed_clone(),
         }
     }
 
@@ -1420,6 +1429,15 @@ impl Render for Dock {
                             .w(RESIZE_HANDLE_SIZE)
                             .cursor_col_resize(),
                     ),
+                    DockPosition::Top => deferred(
+                        handle
+                            .absolute()
+                            .bottom(-RESIZE_HANDLE_SIZE / 2.)
+                            .left(px(0.))
+                            .w_full()
+                            .h(RESIZE_HANDLE_SIZE)
+                            .cursor_row_resize(),
+                    ),
                 }
             };
 
@@ -1442,6 +1460,7 @@ impl Render for Dock {
                     DockPosition::Left => this.border_r_1(),
                     DockPosition::Right => this.border_l_1(),
                     DockPosition::Bottom => this.border_t_1(),
+                    DockPosition::Top => this.border_b_1(),
                 })
                 .child(
                     div()
@@ -1484,13 +1503,17 @@ impl Render for PanelButtons {
         let dock = self.dock.read(cx);
         let dock_position = dock.position;
 
-        if dock_position != DockPosition::Bottom && ActivityBarSettings::get_global(cx).show {
+        if matches!(dock_position, DockPosition::Left | DockPosition::Right)
+            && ActivityBarSettings::get_global(cx).show
+        {
             return h_flex();
         }
 
         let (menu_anchor, menu_attach) = match dock.position {
             DockPosition::Left => (Anchor::BottomLeft, Anchor::TopLeft),
-            DockPosition::Bottom | DockPosition::Right => (Anchor::BottomRight, Anchor::TopRight),
+            DockPosition::Bottom | DockPosition::Right | DockPosition::Top => {
+                (Anchor::BottomRight, Anchor::TopRight)
+            }
         };
 
         let dock_entity = self.dock.clone();
@@ -1606,10 +1629,11 @@ pub(crate) fn panel_button_context_menu(
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<ContextMenu> {
-    const POSITIONS: [DockPosition; 3] = [
+    const POSITIONS: [DockPosition; 4] = [
         DockPosition::Left,
         DockPosition::Right,
         DockPosition::Bottom,
+        DockPosition::Top,
     ];
 
     let dock_position = dock.read(cx).position;

@@ -882,6 +882,7 @@ impl RunningState {
                 session.clone(),
                 stack_frame_list.clone(),
                 variable_list.clone(),
+                workspace.clone(),
                 window,
                 cx,
             )
@@ -1979,6 +1980,60 @@ impl RunningState {
     ) -> Member {
         let running_state = cx.weak_entity();
 
+        if dock_axis == Axis::Vertical {
+            let pane = new_debugger_pane(workspace.clone(), project.clone(), window, cx);
+            let pane_handle = pane.downgrade();
+            let frames = SubView::new(
+                stack_frame_list.focus_handle(cx),
+                stack_frame_list.clone().into(),
+                DebuggerPaneItem::Frames,
+                running_state.clone(),
+                pane_handle.clone(),
+                cx,
+            );
+            let breakpoints = SubView::breakpoint_list(
+                breakpoints.clone(),
+                running_state.clone(),
+                pane_handle.clone(),
+                cx,
+            );
+            let console_view = SubView::console(
+                console.clone(),
+                running_state.clone(),
+                pane_handle.clone(),
+                cx,
+            );
+            let variables = SubView::new(
+                variable_list.focus_handle(cx),
+                variable_list.clone().into(),
+                DebuggerPaneItem::Variables,
+                running_state.clone(),
+                pane_handle.clone(),
+                cx,
+            );
+            let terminal = SubView::new(
+                debug_terminal.focus_handle(cx),
+                debug_terminal.clone().into(),
+                DebuggerPaneItem::Terminal,
+                running_state.clone(),
+                pane_handle,
+                cx,
+            );
+            pane.update(cx, |this, cx| {
+                this.add_item(Box::new(frames), true, false, None, window, cx);
+                this.add_item(Box::new(breakpoints), true, false, None, window, cx);
+                this.add_item(Box::new(console_view), true, false, None, window, cx);
+                this.add_item(Box::new(variables), true, false, None, window, cx);
+                this.add_item(Box::new(terminal), false, false, None, window, cx);
+                this.activate_item(2, false, false, window, cx);
+            });
+            subscriptions.insert(
+                pane.entity_id(),
+                cx.subscribe_in(&pane, window, Self::handle_pane_event),
+            );
+            return Member::Pane(pane);
+        }
+
         let leftmost_pane = new_debugger_pane(workspace.clone(), project.clone(), window, cx);
         let leftmost_pane_handle = leftmost_pane.downgrade();
         let leftmost_frames = SubView::new(
@@ -2070,6 +2125,33 @@ impl RunningState {
     pub(crate) fn invert_axies(&mut self, cx: &mut App) {
         self.dock_axis = self.dock_axis.invert();
         self.panes.invert_axies(cx);
+    }
+
+    pub(crate) fn collapse_to_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panes = self.panes.panes();
+        if panes.len() <= 1 {
+            return;
+        }
+        let primary = panes[0].clone();
+        for pane in panes.iter().skip(1) {
+            let items = pane
+                .read(cx)
+                .items()
+                .map(|item| item.boxed_clone())
+                .collect::<Vec<_>>();
+            for item in items {
+                let item_id = item.item_id();
+                pane.update(cx, |pane, cx| {
+                    pane.remove_item(item_id, false, false, window, cx);
+                });
+                primary.update(cx, |pane, cx| {
+                    pane.add_item(item, false, false, None, window, cx);
+                });
+            }
+        }
+        self.panes.root = Member::Pane(primary.clone());
+        self.active_pane = primary;
+        cx.notify();
     }
 }
 

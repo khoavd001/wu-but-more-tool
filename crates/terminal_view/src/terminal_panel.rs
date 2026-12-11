@@ -1682,7 +1682,7 @@ impl Panel for TerminalPanel {
         settings::update_settings_file(self.fs.clone(), cx, move |settings, _| {
             let dock = match position {
                 DockPosition::Left => TerminalDockPosition::Left,
-                DockPosition::Bottom => TerminalDockPosition::Bottom,
+                DockPosition::Bottom | DockPosition::Top => TerminalDockPosition::Bottom,
                 DockPosition::Right => TerminalDockPosition::Right,
             };
             settings.terminal.get_or_insert_default().dock = Some(dock);
@@ -1693,7 +1693,7 @@ impl Panel for TerminalPanel {
         let settings = TerminalSettings::get_global(cx);
         match self.position(window, cx) {
             DockPosition::Left | DockPosition::Right => settings.default_width,
-            DockPosition::Bottom => settings.default_height,
+            DockPosition::Bottom | DockPosition::Top => settings.default_height,
         }
     }
 

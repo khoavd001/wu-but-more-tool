@@ -1926,7 +1926,7 @@ impl Panel for AgentPanel {
 
     fn set_position(&mut self, position: DockPosition, _: &mut Window, cx: &mut Context<Self>) {
         let dock = match position {
-            DockPosition::Left | DockPosition::Bottom => DockSide::Left,
+            DockPosition::Left | DockPosition::Bottom | DockPosition::Top => DockSide::Left,
             DockPosition::Right => DockSide::Right,
         };
         settings::update_settings_file(<dyn fs::Fs>::global(cx), cx, move |content, _| {

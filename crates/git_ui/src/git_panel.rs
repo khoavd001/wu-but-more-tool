@@ -2887,6 +2887,10 @@ impl GitPanel {
         maybe!({
             let selected_index = self.selected_entry?;
             let entry = self.entries.get(selected_index)?.status_entry()?;
+            if entry.status.is_created() {
+                self.view_file(&ViewFile, window, cx);
+                return None;
+            }
             let workspace = self.workspace.upgrade()?;
             let git_repo = self.active_repository.as_ref()?;
             let target =
@@ -2946,6 +2950,10 @@ impl GitPanel {
                 .get(self.selected_entry?)?
                 .status_entry()?
                 .clone();
+            if entry.status.is_created() {
+                self.view_file(&ViewFile, window, cx);
+                return None;
+            }
             let repository = self.active_repository.clone()?;
 
             let open =
@@ -10120,34 +10128,20 @@ impl GitPanel {
         git_path_style: GitPathStyle,
         strikethrough: bool,
     ) -> Div {
-        let file_name_first = git_path_style == GitPathStyle::FileNameFirst;
-        let file_path_first = git_path_style == GitPathStyle::FilePathFirst;
+        let _ = (path_color, git_path_style);
+        let separator = path_style.primary_separator();
+        let full_path = match directory.as_deref() {
+            Some(dir) if !dir.is_empty() => format!("{dir}{separator}{file_name}"),
+            _ => file_name,
+        };
 
-        let file_name = format!("{} ", file_name);
-
-        h_flex()
-            .min_w_0()
-            .overflow_hidden()
-            .when(file_path_first, |this| this.flex_row_reverse())
-            .child(
-                div().flex_none().child(
-                    self.entry_label(file_name, label_color)
-                        .when(strikethrough, Label::strikethrough),
-                ),
-            )
-            .when_some(directory, |this, dir| {
-                let path_name = if file_name_first {
-                    dir
-                } else {
-                    format!("{dir}{}", path_style.primary_separator())
-                };
-
-                this.child(
-                    self.entry_label(path_name, path_color)
-                        .truncate_start()
-                        .when(strikethrough, Label::strikethrough),
-                )
-            })
+        h_flex().min_w_0().overflow_hidden().child(
+            div().min_w_0().overflow_hidden().child(
+                self.entry_label(full_path, label_color)
+                    .truncate_start()
+                    .when(strikethrough, Label::strikethrough),
+            ),
+        )
     }
 
     fn has_write_access(&self, cx: &App) -> bool {
