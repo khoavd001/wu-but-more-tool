@@ -158,6 +158,19 @@ macos() {
     mkdir -p "$HOME/.local/bin"
     # Link the binary
     ln -sf "/Applications/$app/Contents/MacOS/cli" "$HOME/.local/bin/wu"
+
+    ext_dir="$HOME/.config/wu/extensions/flutter-console"
+    raw_root="https://raw.githubusercontent.com/$repo/main/extensions/flutter-console"
+    if [ "$version" != "latest" ]; then
+        raw_root="https://raw.githubusercontent.com/$repo/v$version/extensions/flutter-console"
+    fi
+    mkdir -p "$ext_dir/bin" "$ext_dir/gui"
+    curl "$raw_root/gui/DebugBar.swift" > "$ext_dir/gui/DebugBar.swift"
+    curl "$raw_root/bin/color_dap.py" > "$ext_dir/bin/color_dap.py"
+    chmod +x "$ext_dir/bin/color_dap.py"
+    if command -v xcrun >/dev/null 2>&1; then
+        xcrun swiftc -O -framework AppKit -o "$ext_dir/bin/debug-bar" "$ext_dir/gui/DebugBar.swift" || true
+    fi
 }
 
 main "$@"

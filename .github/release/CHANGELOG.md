@@ -17,6 +17,11 @@ All notable user-facing changes to Wu are listed here, newest first.
 - Add a command to copy selected text with its file path.
 - Fix toasts covering the bottom panel.
 
+## 1.8.1 - 2026-12-11
+
+- Show the Flutter debug bar on the Wu window when a session starts, including on a second display.
+- Keep Flutter DevTools closed until its button is pressed.
+
 ## 1.8.0 - 2026-12-11
 
 - Move the debug panel to the left, right, bottom, or top. The bottom dock uses tabs for breakpoints, console, and terminal.
