@@ -2100,6 +2100,30 @@ impl GitPanel {
         targets
     }
 
+    fn discard_unstaged_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut targets = Vec::new();
+        let mut section = None;
+        for entry in &self.entries {
+            if let GitListEntry::Header(header) = entry {
+                section = Some(header.header);
+            }
+            if section != Some(Section::Unstaged) {
+                continue;
+            }
+            let Some(status_entry) = entry.status_entry() else {
+                continue;
+            };
+            targets.push(DiscardTarget::new(
+                status_entry.clone(),
+                DiscardScope::Unstaged,
+            ));
+        }
+        if targets.is_empty() {
+            return;
+        }
+        self.revert_entries(targets, false, window, cx);
+    }
+
     fn cancel(&mut self, _: &menu::Cancel, window: &mut Window, cx: &mut Context<Self>) {
         if self.active_tab == GitPanelTab::Changes && self.has_marks() {
             self.clear_marks();
@@ -9310,6 +9334,22 @@ impl GitPanel {
             .child(
                 h_flex()
                     .gap_1()
+                    .when(section == Section::Unstaged, |row| {
+                        let discard_all = weak.clone();
+                        row.child(
+                            Button::new("discard-unstaged-all", t!("Discard All"))
+                                .label_size(LabelSize::Small)
+                                .disabled(file_count == 0 || !has_write_access)
+                                .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    discard_all
+                                        .update(cx, |this, cx| {
+                                            this.discard_unstaged_section(window, cx);
+                                        })
+                                        .ok();
+                                }),
+                        )
+                    })
                     .when_some(abortable_merge, |this, abortable_merge| {
                         let label = match abortable_merge {
                             AbortableMerge::Merge => t!("Abort Merge"),
@@ -9751,6 +9791,37 @@ impl GitPanel {
                     ))
                 })
             })
+            .when(
+                self.section_for_entry_index(ix) == Some(Section::Unstaged),
+                |row| {
+                    let entry = entry.clone();
+                    let this = cx.weak_entity();
+                    row.child(
+                        IconButton::new(
+                            SharedString::from(format!("discard-change-{ix}")),
+                            IconName::Undo,
+                        )
+                        .icon_size(IconSize::Small)
+                        .disabled(!has_write_access)
+                        .tooltip(Tooltip::text(t!("Discard")))
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            this.update(cx, |this, cx| {
+                                this.revert_entries(
+                                    vec![DiscardTarget::new(
+                                        entry.clone(),
+                                        DiscardScope::Unstaged,
+                                    )],
+                                    false,
+                                    window,
+                                    cx,
+                                );
+                            })
+                            .ok();
+                        }),
+                    )
+                },
+            )
             .child(
                 div()
                     .id(checkbox_wrapper_id)
