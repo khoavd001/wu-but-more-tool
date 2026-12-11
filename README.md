@@ -22,19 +22,13 @@ Wu is a fast, native code editor written in Rust, with a clean, modern design an
 
 ## Download
 
-On macOS and Linux, run:
+On macOS, run:
 
 ```sh
-curl -fsSL https://wu.dstrml.org/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/khoavd001/wu-but-more-tool/main/script/install.sh | sh
 ```
 
-Or with [Homebrew](https://brew.sh) on macOS:
-
-```sh
-brew install dstrml/wu/wu
-```
-
-For Windows, download the [installer](https://github.com/dstrml/wu/releases/latest/download/Wu-x86_64.exe).
+That installs the latest release into `/Applications` and adds the `wu` command.
 
 <details>
 <summary>Or install manually</summary>

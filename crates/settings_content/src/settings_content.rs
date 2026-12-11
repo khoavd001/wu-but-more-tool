@@ -772,8 +772,8 @@ pub enum GitPanelSortBy {
 #[serde(rename_all = "snake_case")]
 pub enum GitPanelGroupBy {
     None,
-    #[default]
     Status,
+    #[default]
     Staging,
 }
 

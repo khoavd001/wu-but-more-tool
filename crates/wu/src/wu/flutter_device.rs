@@ -4,7 +4,7 @@ use std::rc::Rc;
 use gpui::{
     App, Context, IntoElement, ParentElement, Render, SharedString, Styled, WeakEntity, Window, div,
 };
-use ui::{Button, ButtonCommon, ContextMenu, LabelSize, PopoverMenu};
+use ui::{Button, ButtonCommon, ContextMenu, ContextMenuEntry, IconPosition, LabelSize, PopoverMenu};
 use workspace::{HideStatusItem, StatusItemView, Workspace, item::ItemHandle};
 
 pub struct FlutterDevice {
@@ -22,6 +22,7 @@ struct ListedDevice {
     id: String,
     name: String,
     platform: String,
+    remote: bool,
 }
 
 struct DeviceQuery {
@@ -108,7 +109,7 @@ impl FlutterDevice {
             self.devices
                 .iter()
                 .find(|device| device.id == *id)
-                .map(|device| device.name.clone())
+                .map(device_display_name)
         });
         if let Some(name) = matched {
             self.selected_name = Some(name);
@@ -121,8 +122,9 @@ impl FlutterDevice {
             return;
         }
         self.selected_id = Some(device.id.clone());
-        self.selected_name = Some(device.name.clone());
-        write_selection(&device.id, &device.name);
+        let name = device_display_name(device);
+        self.selected_name = Some(name.clone());
+        write_selection(&device.id, &name);
     }
 
     fn select(&mut self, id: String, name: String) {
@@ -201,15 +203,20 @@ fn device_menu(
     }
     for device in devices {
         let id = device.id.clone();
-        let name = device.name.clone();
-        let label = device_label(device, selected_id == Some(device.id.as_str()));
+        let checked = selected_id == Some(device.id.as_str());
+        let label = device_display_name(device);
+        let stored_name = label.clone();
         let this = this.clone();
-        menu = menu.entry(label, None, move |_window, cx| {
-            this.update(cx, |this, cx| {
-                this.select(id.clone(), name.clone());
-                cx.notify();
-            });
-        });
+        menu = menu.item(
+            ContextMenuEntry::new(format!("{label} · {}", device.platform))
+                .toggle(IconPosition::Start, checked)
+                .handler(move |_window, cx| {
+                    this.update(cx, |this, cx| {
+                        this.select(id.clone(), stored_name.clone());
+                        cx.notify();
+                    });
+                }),
+        );
     }
     let this = this.clone();
     menu.separator().entry("Refresh", None, move |_window, cx| {
@@ -217,9 +224,12 @@ fn device_menu(
     })
 }
 
-fn device_label(device: &ListedDevice, selected: bool) -> String {
-    let mark = if selected { "✓ " } else { "" };
-    format!("{mark}{} · {}", device.name, device.platform)
+fn device_display_name(device: &ListedDevice) -> String {
+    if device.remote && !device.name.contains("(remote)") {
+        format!("{} (remote)", device.name)
+    } else {
+        device.name.clone()
+    }
 }
 
 fn is_flutter_project(root: &Path) -> bool {
@@ -238,7 +248,7 @@ fn query_devices(root: PathBuf) -> DeviceQuery {
         PathBuf::from("flutter")
     };
     let output = match std::process::Command::new(&program)
-        .args(["devices", "--machine"])
+        .args(["devices"])
         .current_dir(&root)
         .output()
     {
@@ -251,7 +261,12 @@ fn query_devices(root: PathBuf) -> DeviceQuery {
         }
     };
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let devices = parse_devices(&stdout);
+    let listed = parse_device_lines(&stdout);
+    let devices = if listed.is_empty() {
+        parse_devices(&stdout)
+    } else {
+        listed
+    };
     if !devices.is_empty() {
         return DeviceQuery {
             devices,
@@ -267,6 +282,54 @@ fn query_devices(root: PathBuf) -> DeviceQuery {
         devices,
         error: Some(message.to_string()),
     }
+}
+
+fn parse_device_lines(stdout: &str) -> Vec<ListedDevice> {
+    stdout.lines().filter_map(parse_device_line).collect()
+}
+
+fn parse_device_line(line: &str) -> Option<ListedDevice> {
+    let parts: Vec<&str> = line.split(" • ").map(str::trim).collect();
+    if parts.len() < 3 {
+        return None;
+    }
+    let id = parts[1];
+    if id.is_empty() || parts.get(3).is_some_and(|sdk| sdk.contains("(unsupported)")) {
+        return None;
+    }
+    let remote = parts[0].contains("(wireless)");
+    let name = device_name_from_heading(parts[0]);
+    if name.is_empty() {
+        return None;
+    }
+    Some(ListedDevice {
+        id: id.to_string(),
+        name,
+        platform: platform_label(parts[2]).to_string(),
+        remote: remote || is_remote_id(id),
+    })
+}
+
+fn device_name_from_heading(heading: &str) -> String {
+    let mut name = heading.replace(" (wireless)", "");
+    for suffix in [" (mobile)", " (desktop)", " (web)"] {
+        if let Some(stripped) = name.strip_suffix(suffix) {
+            name = stripped.to_string();
+        }
+    }
+    name.trim().to_string()
+}
+
+fn is_remote_id(id: &str) -> bool {
+    if id.contains("_adb-tls-connect") {
+        return true;
+    }
+    let Some((host, port)) = id.rsplit_once(':') else {
+        return false;
+    };
+    !port.is_empty()
+        && port.chars().all(|character| character.is_ascii_digit())
+        && host.contains('.')
 }
 
 fn parse_devices(stdout: &str) -> Vec<ListedDevice> {
@@ -296,14 +359,23 @@ fn listed_device(value: &serde_json::Value) -> Option<ListedDevice> {
         .get("targetPlatform")
         .and_then(|platform| platform.as_str())
         .unwrap_or("");
+    let interface = value
+        .get("connectionInterface")
+        .and_then(|interface| interface.as_str())
+        .unwrap_or("");
+    let remote = interface.eq_ignore_ascii_case("wireless")
+        || name.to_ascii_lowercase().contains("(wireless)")
+        || is_remote_id(id);
+    let cleaned = device_name_from_heading(name);
     Some(ListedDevice {
         id: id.to_string(),
-        name: if name.is_empty() {
+        name: if cleaned.is_empty() {
             id.to_string()
         } else {
-            name.to_string()
+            cleaned
         },
         platform: platform_label(platform).to_string(),
+        remote,
     })
 }
 

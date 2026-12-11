@@ -1,12 +1,18 @@
 ## Install
 
-All releases are available [here](https://github.com/dstrml/wu/releases/latest).
+On macOS, run:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/khoavd001/wu-but-more-tool/main/script/install.sh | sh
+```
+
+Releases are also listed [here](https://github.com/khoavd001/wu-but-more-tool/releases/latest).
 
 ### macOS (Apple Silicon and Intel)
 
 1. Download the installer for your Mac, open it, and drag Wu into your Applications folder.
-    - [**Apple Silicon**](https://github.com/dstrml/wu/releases/latest/download/Wu-aarch64.dmg) (M1 and later)
-    - [**Intel**](https://github.com/dstrml/wu/releases/latest/download/Wu-x86_64.dmg)
+    - [**Apple Silicon**](https://github.com/khoavd001/wu-but-more-tool/releases/latest/download/Wu-aarch64.dmg) (M1 and later)
+    - [**Intel**](https://github.com/khoavd001/wu-but-more-tool/releases/latest/download/Wu-x86_64.dmg)
 
    Wu is not signed with an Apple Developer certificate yet, so macOS will block it the first time you open it.
 2. Open Terminal and run:
