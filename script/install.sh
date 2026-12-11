@@ -153,6 +153,7 @@ macos() {
     fi
     ditto "$temp/mount/$app" "/Applications/$app"
     hdiutil detach -quiet "$temp/mount"
+    xattr -dr com.apple.quarantine "/Applications/$app" || true
 
     mkdir -p "$HOME/.local/bin"
     # Link the binary
