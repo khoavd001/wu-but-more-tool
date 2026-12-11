@@ -459,6 +459,8 @@ actions!(
         SuppressNotification,
         /// Toggles the bottom dock.
         ToggleBottomDock,
+        /// Toggles the top dock.
+        ToggleTopDock,
         /// Toggles centered layout mode.
         ToggleCenteredLayout,
         /// Toggles the left dock.
@@ -1464,6 +1466,7 @@ pub struct Workspace {
     left_dock: Entity<Dock>,
     bottom_dock: Entity<Dock>,
     right_dock: Entity<Dock>,
+    top_dock: Entity<Dock>,
     panes: Vec<Entity<Pane>>,
     panes_by_item: HashMap<EntityId, WeakEntity<Pane>>,
     item_subscriptions: HashMap<EntityId, Vec<Subscription>>,
@@ -1775,6 +1778,7 @@ impl Workspace {
         let left_dock = Dock::new(DockPosition::Left, modal_layer.clone(), window, cx);
         let bottom_dock = Dock::new(DockPosition::Bottom, modal_layer.clone(), window, cx);
         let right_dock = Dock::new(DockPosition::Right, modal_layer.clone(), window, cx);
+        let top_dock = Dock::new(DockPosition::Top, modal_layer.clone(), window, cx);
         let left_dock_buttons = cx.new(|cx| PanelButtons::new(left_dock.clone(), cx));
         let bottom_dock_buttons = cx.new(|cx| PanelButtons::new(bottom_dock.clone(), cx));
         let right_dock_buttons = cx.new(|cx| PanelButtons::new(right_dock.clone(), cx));
@@ -1916,6 +1920,7 @@ impl Workspace {
             left_dock,
             bottom_dock,
             right_dock,
+            top_dock,
             _panels_task: None,
             project: project.clone(),
             dispatching_keystrokes: Default::default(),
@@ -2278,8 +2283,13 @@ impl Workspace {
         &self.right_dock
     }
 
-    pub fn all_docks(&self) -> [&Entity<Dock>; 3] {
-        [&self.left_dock, &self.bottom_dock, &self.right_dock]
+    pub fn all_docks(&self) -> [&Entity<Dock>; 4] {
+        [
+            &self.left_dock,
+            &self.bottom_dock,
+            &self.right_dock,
+            &self.top_dock,
+        ]
     }
 
     pub fn capture_dock_state(&self, _window: &Window, cx: &App) -> DockStructure {
@@ -2343,7 +2353,12 @@ impl Workspace {
     }
 
     pub fn finish_dock_restoration(&self, cx: &mut App) {
-        for dock in [&self.left_dock, &self.bottom_dock, &self.right_dock] {
+        for dock in [
+            &self.left_dock,
+            &self.bottom_dock,
+            &self.right_dock,
+            &self.top_dock,
+        ] {
             dock.update(cx, |dock, _| {
                 dock.finish_restoration();
             });
@@ -2357,6 +2372,7 @@ impl Workspace {
             (DockPosition::Left, &self.left_dock),
             (DockPosition::Right, &self.right_dock),
             (DockPosition::Bottom, &self.bottom_dock),
+            (DockPosition::Top, &self.top_dock),
         ]
         .into_iter()
         .find(|(_, dock)| {
@@ -2422,6 +2438,7 @@ impl Workspace {
             DockPosition::Left => &self.left_dock,
             DockPosition::Bottom => &self.bottom_dock,
             DockPosition::Right => &self.right_dock,
+            DockPosition::Top => &self.top_dock,
         }
     }
 
@@ -2595,7 +2612,7 @@ impl Workspace {
         let opposite_position = match position {
             DockPosition::Left => DockPosition::Right,
             DockPosition::Right => DockPosition::Left,
-            DockPosition::Bottom => return None,
+            DockPosition::Bottom | DockPosition::Top => return None,
         };
 
         let opposite_dock = self.dock_at_position(opposite_position).read(cx);
@@ -2668,7 +2685,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        for dock in [&self.left_dock, &self.bottom_dock, &self.right_dock] {
+        for dock in [
+            &self.left_dock,
+            &self.bottom_dock,
+            &self.right_dock,
+            &self.top_dock,
+        ] {
             dock.update(cx, |dock, cx| dock.remove_panel(panel, window, cx));
         }
     }
@@ -5526,6 +5548,7 @@ impl Workspace {
                 DockPosition::Left => self.resize_left_dock(panel_size + amount, window, cx),
                 DockPosition::Bottom => self.resize_bottom_dock(panel_size + amount, window, cx),
                 DockPosition::Right => self.resize_right_dock(panel_size + amount, window, cx),
+                DockPosition::Top => self.resize_top_dock(panel_size + amount, window, cx),
             }
         } else {
             self.center
@@ -6954,6 +6977,11 @@ impl Workspace {
                     workspace.toggle_dock(DockPosition::Bottom, window, cx);
                 },
             ))
+            .on_action(
+                cx.listener(|workspace: &mut Workspace, _: &ToggleTopDock, window, cx| {
+                    workspace.toggle_dock(DockPosition::Top, window, cx);
+                }),
+            )
             .on_action(cx.listener(
                 |workspace: &mut Workspace, _: &CloseActiveDock, window, cx| {
                     if !workspace.close_active_dock(window, cx) {
@@ -7403,6 +7431,7 @@ impl Workspace {
             DockPosition::Left => ("left-dock", t!("Left dock")),
             DockPosition::Right => ("right-dock", t!("Right dock")),
             DockPosition::Bottom => ("bottom-dock", t!("Bottom dock")),
+            DockPosition::Top => ("top-dock", t!("Top dock")),
         };
         let dock_is_open = dock.read(cx).is_open();
         let a11y_active = window.is_a11y_active();
@@ -7712,6 +7741,7 @@ impl Workspace {
             DockPosition::Left => self.resize_left_dock(new_size, window, cx),
             DockPosition::Right => self.resize_right_dock(new_size, window, cx),
             DockPosition::Bottom => self.resize_bottom_dock(new_size, window, cx),
+            DockPosition::Top => self.resize_top_dock(new_size, window, cx),
         }
     }
 
@@ -7785,6 +7815,13 @@ impl Workspace {
         let size = new_size.min(self.bounds.bottom() - RESIZE_HANDLE_SIZE - self.bounds.top());
         self.bottom_dock.update(cx, |bottom_dock, cx| {
             bottom_dock.resize_panel_sizes(Some(size), None, window, cx);
+        });
+    }
+
+    fn resize_top_dock(&mut self, new_size: Pixels, window: &mut Window, cx: &mut App) {
+        let size = new_size.min(self.bounds.bottom() - RESIZE_HANDLE_SIZE - self.bounds.top());
+        self.top_dock.update(cx, |top_dock, cx| {
+            top_dock.resize_panel_sizes(Some(size), None, window, cx);
         });
     }
 
@@ -8060,6 +8097,7 @@ struct RegionFocusHandles {
     left_dock: FocusHandle,
     right_dock: FocusHandle,
     bottom_dock: FocusHandle,
+    top_dock: FocusHandle,
     editor: FocusHandle,
 }
 
@@ -8069,6 +8107,7 @@ impl RegionFocusHandles {
             left_dock: cx.focus_handle(),
             right_dock: cx.focus_handle(),
             bottom_dock: cx.focus_handle(),
+            top_dock: cx.focus_handle(),
             editor: cx.focus_handle(),
         }
     }
@@ -8078,6 +8117,7 @@ impl RegionFocusHandles {
             DockPosition::Left => &self.left_dock,
             DockPosition::Right => &self.right_dock,
             DockPosition::Bottom => &self.bottom_dock,
+            DockPosition::Top => &self.top_dock,
         }
     }
 }
@@ -8341,6 +8381,13 @@ impl Render for Workspace {
                                                         cx,
                                                     )
                                                 });
+                                                this.top_dock.update(cx, |dock, cx| {
+                                                    dock.clamp_panel_size(
+                                                        bounds.size.height,
+                                                        window,
+                                                        cx,
+                                                    )
+                                                });
                                             }
                                         })
                                     },
@@ -8389,12 +8436,25 @@ impl Render for Workspace {
                                                         cx,
                                                     );
                                                 }
+                                                DockPosition::Top => {
+                                                    workspace.resize_top_dock(
+                                                        e.event.position.y - workspace.bounds.top(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }
                                             };
                                             workspace.serialize_workspace(window, cx);
                                         }
                                     },
                                 ))
                             })
+                            .child(div().w_full().children(self.render_dock(
+                                DockPosition::Top,
+                                &self.top_dock,
+                                window,
+                                cx,
+                            )))
                             .child(
                                 h_flex()
                                     .flex_1()
@@ -8701,6 +8761,7 @@ impl Render for Workspace {
                                     Some(DockPosition::Left) => overlay.right_2().border_r_1(),
                                     Some(DockPosition::Right) => overlay.left_2().border_l_1(),
                                     Some(DockPosition::Bottom) => overlay.top_2().border_t_1(),
+                                    Some(DockPosition::Top) => overlay.bottom_2().border_b_1(),
                                     None => {
                                         overlay.top_2().bottom_2().left_2().right_2().border_1()
                                     }
@@ -10654,7 +10715,7 @@ fn load_legacy_panel_size(
     let json = kvp.read_kvp(&legacy_key).log_err().flatten()?;
     let state = serde_json::from_str::<LegacyPanelState>(&json).log_err()?;
     let size = match dock_position {
-        DockPosition::Bottom => state.height,
+        DockPosition::Bottom | DockPosition::Top => state.height,
         DockPosition::Left | DockPosition::Right => state.width,
     }?;
 

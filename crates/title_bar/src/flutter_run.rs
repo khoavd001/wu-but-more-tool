@@ -1,23 +1,22 @@
 use std::path::{Path, PathBuf};
 
-use gpui::{AnyElement, App, Context, IntoElement, ParentElement, SharedString, Styled, Window, div};
+use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, Window, div};
 use task::{DebugScenario, SharedTaskContext};
-use ui::{Button, ContextMenu, LabelSize, PopoverMenu, prelude::*};
+use ui::{
+    Button, Color, ContextMenu, ContextMenuEntry, IconButton, IconName, IconPosition, IconSize,
+    LabelSize, PopoverMenu, Tooltip, prelude::*,
+};
 
 use crate::TitleBar;
 
 impl TitleBar {
     pub(crate) fn load_run_configs(&mut self, cx: &App) {
-        let Some(root) = self.flutter_root(cx) else {
+        let Some((_, root)) = self.run_worktree(cx) else {
+            self.run_labels.clear();
+            self.run_configs_loaded = true;
             return;
         };
-        let path = root.join(".wu/debug.json");
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return;
-        };
-        let Ok(scenarios) = serde_json::from_str::<Vec<DebugScenario>>(&text) else {
-            return;
-        };
+        let scenarios = read_scenarios(&root);
         self.run_labels = scenarios
             .iter()
             .map(|scenario| scenario.label.to_string())
@@ -48,16 +47,18 @@ impl TitleBar {
         let current = self.run_selected.clone();
         let this = cx.weak_entity();
         h_flex()
-            .gap_0p5()
+            .gap_1()
             .child(
-                Button::new("flutter-run", "Run")
-                    .label_size(LabelSize::Small)
+                IconButton::new("run-selected", IconName::PlayFilled)
+                    .icon_size(IconSize::Small)
+                    .icon_color(Color::Success)
+                    .tooltip(Tooltip::text("Run"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.start_selected_run(window, cx);
                     })),
             )
             .child(
-                PopoverMenu::new("flutter-run-config")
+                PopoverMenu::new("run-config")
                     .menu(move |window, cx| {
                         let this = this.clone();
                         let labels = labels.clone();
@@ -65,27 +66,26 @@ impl TitleBar {
                         Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
                             for label in labels {
                                 let chosen = current.as_deref() == Some(label.as_str());
-                                let text = if chosen {
-                                    format!("✓ {label}")
-                                } else {
-                                    label.clone()
-                                };
                                 let this = this.clone();
                                 let stored = label.clone();
-                                menu = menu.entry(text, None, move |_window, cx| {
-                                    this.update(cx, |this, cx| {
-                                        this.run_selected = Some(stored.clone());
-                                        write_run_label(&stored);
-                                        cx.notify();
-                                    });
-                                });
+                                menu = menu.item(
+                                    ContextMenuEntry::new(label)
+                                        .toggle(IconPosition::Start, chosen)
+                                        .handler(move |_window, cx| {
+                                            this.update(cx, |this, cx| {
+                                                this.run_selected = Some(stored.clone());
+                                                write_run_label(&stored);
+                                                cx.notify();
+                                            });
+                                        }),
+                                );
                             }
                             menu
                         }))
                     })
                     .anchor(gpui::Anchor::BottomRight)
                     .trigger(
-                        Button::new("flutter-run-config-trigger", SharedString::from(selected))
+                        Button::new("run-config-trigger", format!("{selected}  ▾"))
                             .label_size(LabelSize::Small),
                     ),
             )
@@ -97,13 +97,13 @@ impl TitleBar {
         let Some(label) = self.run_selected.clone() else {
             return;
         };
-        let Some(root) = self.flutter_root(cx) else {
+        let Some((worktree_id, root)) = self.run_worktree(cx) else {
             return;
         };
-        let Some(scenario) = read_scenario(&root, &label) else {
-            return;
-        };
-        let Some(worktree_id) = self.flutter_worktree_id(cx) else {
+        let Some(scenario) = read_scenarios(&root)
+            .into_iter()
+            .find(|scenario| scenario.label.as_ref() == label)
+        else {
             return;
         };
         let Some(workspace) = self.workspace.upgrade() else {
@@ -121,42 +121,39 @@ impl TitleBar {
         });
     }
 
-    fn flutter_root(&self, cx: &App) -> Option<PathBuf> {
+    fn run_worktree(&self, cx: &App) -> Option<(project::WorktreeId, PathBuf)> {
         self.project
             .read(cx)
             .visible_worktrees(cx)
             .find_map(|worktree| {
                 let path = worktree.read(cx).abs_path().to_path_buf();
-                is_flutter_project(&path).then_some(path)
-            })
-    }
-
-    fn flutter_worktree_id(&self, cx: &App) -> Option<project::WorktreeId> {
-        self.project
-            .read(cx)
-            .visible_worktrees(cx)
-            .find_map(|worktree| {
-                let id = worktree.read(cx).id();
-                let path = worktree.read(cx).abs_path().to_path_buf();
-                is_flutter_project(&path).then_some(id)
+                debug_config(&path).map(|_| (worktree.read(cx).id(), path))
             })
     }
 }
 
-fn is_flutter_project(root: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(root.join("pubspec.yaml")) else {
-        return false;
-    };
-    text.lines()
-        .any(|line| line.trim() == "flutter:" || line.contains("sdk: flutter"))
-}
-
-fn read_scenario(root: &Path, label: &str) -> Option<DebugScenario> {
-    let text = std::fs::read_to_string(root.join(".wu/debug.json")).ok()?;
-    let scenarios = serde_json::from_str::<Vec<DebugScenario>>(&text).ok()?;
-    scenarios
+fn debug_config(root: &Path) -> Option<PathBuf> {
+    [".wu/debug.json", ".zed/debug.json", ".vscode/launch.json"]
         .into_iter()
-        .find(|scenario| scenario.label.as_ref() == label)
+        .map(|relative| root.join(relative))
+        .find(|path| path.is_file())
+}
+
+fn read_scenarios(root: &Path) -> Vec<DebugScenario> {
+    let Some(path) = debug_config(root) else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    if path.ends_with("launch.json") {
+        return serde_json::from_str::<task::VsCodeDebugTaskFile>(&text)
+            .ok()
+            .and_then(|file| task::DebugTaskFile::try_from(file).ok())
+            .map(|file| file.0)
+            .unwrap_or_default();
+    }
+    serde_json::from_str(&text).unwrap_or_default()
 }
 
 fn run_label_path() -> Option<PathBuf> {

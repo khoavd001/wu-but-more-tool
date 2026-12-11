@@ -32,15 +32,12 @@ struct DeviceQuery {
 
 impl FlutterDevice {
     pub fn new(workspace: &Workspace, cx: &mut Context<Self>) -> Self {
-        let (selected_id, selected_name) = match read_selection() {
-            Some((id, name)) => (Some(id), Some(name)),
-            None => (None, None),
-        };
+        let selected_id = read_selection().map(|(id, _)| id);
         let device = Self {
             workspace: workspace.weak_handle(),
             devices: Vec::new(),
             selected_id,
-            selected_name,
+            selected_name: None,
             error: None,
             visible: false,
             refreshing: false,
@@ -104,23 +101,16 @@ impl FlutterDevice {
     }
 
     fn keep_or_pick_device(&mut self) {
-        let selected_id = self.selected_id.clone();
-        let matched = selected_id.as_ref().and_then(|id| {
-            self.devices
-                .iter()
-                .find(|device| device.id == *id)
-                .map(device_display_name)
-        });
-        if let Some(name) = matched {
-            self.selected_name = Some(name);
+        if let Some(id) = self.selected_id.clone()
+            && let Some(device) = self.devices.iter().find(|device| device.id == id)
+        {
+            self.selected_name = Some(device_display_name(device));
             return;
         }
         let Some(device) = self.devices.first() else {
+            self.selected_name = None;
             return;
         };
-        if self.selected_id.is_some() {
-            return;
-        }
         self.selected_id = Some(device.id.clone());
         let name = device_display_name(device);
         self.selected_name = Some(name.clone());
@@ -240,12 +230,28 @@ fn is_flutter_project(root: &Path) -> bool {
         .any(|line| line.trim() == "flutter:" || line.contains("sdk: flutter"))
 }
 
+fn system_flutter() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).find_map(|dir| {
+        let candidate = dir.join("flutter");
+        candidate.is_file().then_some(candidate)
+    })
+}
+
+fn flutter_program(root: &Path) -> Option<PathBuf> {
+    if let Some(program) = system_flutter() {
+        return Some(program);
+    }
+    let fvm = root.join(".fvm/flutter_sdk/bin/flutter");
+    fvm.is_file().then_some(fvm)
+}
+
 fn query_devices(root: PathBuf) -> DeviceQuery {
-    let bundled = root.join(".fvm/flutter_sdk/bin/flutter");
-    let program = if bundled.is_file() {
-        bundled
-    } else {
-        PathBuf::from("flutter")
+    let Some(program) = flutter_program(&root) else {
+        return DeviceQuery {
+            devices: Vec::new(),
+            error: Some("flutter not found".to_string()),
+        };
     };
     let output = match std::process::Command::new(&program)
         .args(["devices"])

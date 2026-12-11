@@ -7,6 +7,14 @@ All notable user-facing changes to Wu are listed here, newest first.
 - Fix Cmd+Delete not discarding a file diff in the git panel.
 - Reduce redraws in the agent chat.
 
+## 1.8.0 - 2026-12-11
+
+- Move the debug panel to the left, right, bottom, or top. The bottom dock uses tabs for breakpoints, console, and terminal.
+- Open Flutter DevTools only from the debug bar, with a resizable panel and a close button.
+- Show a connected Flutter device, or No Device when none is connected.
+- Show the full git path of a change. New files open directly instead of as a diff.
+- Make the title-bar run control a play button with a config menu for any language.
+
 ## 1.7.0 - 2026-12-06
 
 - Notify users on Wu <1.1.17 installed outside the default folder to manually update once.

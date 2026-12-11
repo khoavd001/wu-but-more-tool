@@ -1015,6 +1015,8 @@ impl DebugPanel {
                         .child(
                             h_flex()
                                 .gap_0p5()
+                                .child(self.render_move_menu(cx))
+                                .child(self.render_debug_bar_button())
                                 .children(self.render_session_menu(
                                     self.active_session(),
                                     self.running_state(cx),
@@ -1031,6 +1033,67 @@ impl DebugPanel {
                         ),
                 ),
         )
+    }
+
+    fn render_move_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let panel = cx.weak_entity();
+        PopoverMenu::new("debug-panel-move")
+            .trigger(
+                Button::new("debug-panel-move-trigger", t!("Move"))
+                    .tooltip(Tooltip::text(t!("Move debug panel"))),
+            )
+            .menu(move |window, cx| {
+                let panel = panel.clone();
+                Some(ContextMenu::build(window, cx, move |menu, _, _| {
+                    menu.entry(t!("Bottom"), None, {
+                        let panel = panel.clone();
+                        move |window, cx| {
+                            panel
+                                .update(cx, |panel, cx| {
+                                    panel.set_position(DockPosition::Bottom, window, cx);
+                                })
+                                .ok();
+                        }
+                    })
+                    .entry(t!("Left"), None, {
+                        let panel = panel.clone();
+                        move |window, cx| {
+                            panel
+                                .update(cx, |panel, cx| {
+                                    panel.set_position(DockPosition::Left, window, cx);
+                                })
+                                .ok();
+                        }
+                    })
+                    .entry(t!("Right"), None, {
+                        let panel = panel.clone();
+                        move |window, cx| {
+                            panel
+                                .update(cx, |panel, cx| {
+                                    panel.set_position(DockPosition::Right, window, cx);
+                                })
+                                .ok();
+                        }
+                    })
+                    .entry(t!("Top"), None, {
+                        let panel = panel.clone();
+                        move |window, cx| {
+                            panel
+                                .update(cx, |panel, cx| {
+                                    panel.set_position(DockPosition::Top, window, cx);
+                                })
+                                .ok();
+                        }
+                    })
+                }))
+            })
+    }
+
+    fn render_debug_bar_button(&self) -> impl IntoElement {
+        IconButton::new("show-debug-bar", IconName::Terminal)
+            .icon_size(IconSize::Small)
+            .tooltip(Tooltip::text(t!("Show debug bar")))
+            .on_click(|_, _, _| show_debug_bar())
     }
 
     pub(crate) fn activate_pane_in_direction(
@@ -1466,6 +1529,12 @@ async fn register_session_inner(
             window,
             cx,
         );
+        if this.position(window, cx) == DockPosition::Bottom {
+            let running_state = debug_session.read(cx).running_state().clone();
+            running_state.update(cx, |state, cx| {
+                state.collapse_to_tabs(window, cx);
+            });
+        }
 
         // We might want to make this an event subscription and only notify when a new thread is selected
         // This is used to filter the command menu correctly
@@ -1541,6 +1610,16 @@ impl Panel for DebugPanel {
         settings::update_settings_file(self.fs.clone(), cx, move |settings, _| {
             settings.debugger.get_or_insert_default().dock = Some(position.into());
         });
+
+        if position == DockPosition::Bottom {
+            self.sessions_with_children.keys().for_each(|session_item| {
+                session_item.update(cx, |item, cx| {
+                    item.running_state().update(cx, |state, cx| {
+                        state.collapse_to_tabs(window, cx);
+                    });
+                });
+            });
+        }
     }
 
     fn default_size(&self, _window: &Window, _: &App) -> Pixels {
@@ -1977,4 +2056,14 @@ impl workspace::DebuggerProvider for DebuggerProvider {
         let thread = session.read(cx).running_state().read(cx).thread_id()?;
         session.read(cx).session(cx).read(cx).thread_state(thread)
     }
+}
+
+fn show_debug_bar() {
+    let path = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(
+        ".config/wu/extensions/flutter-console/show-debug-bar",
+    );
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, "show");
 }

@@ -591,6 +591,7 @@ pub enum DockPosition {
     Left,
     Bottom,
     Right,
+    Top,
 }
 
 #[with_fallible_options]

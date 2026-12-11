@@ -29,6 +29,7 @@ use theme::Theme;
 use theme_settings::ThemeSettings;
 use ui::{ContextMenu, Divider, PopoverMenu, SplitButton, Tooltip, prelude::*};
 use util::ResultExt;
+use workspace::Workspace;
 
 actions!(
     console,
@@ -41,6 +42,10 @@ actions!(
 pub struct Console {
     console: Entity<Editor>,
     query_bar: Entity<Editor>,
+    filter_editor: Entity<Editor>,
+    output_lines: Vec<String>,
+    filter: String,
+    workspace: WeakEntity<Workspace>,
     session: Entity<Session>,
     _subscriptions: Vec<Subscription>,
     variable_list: Entity<VariableList>,
@@ -57,6 +62,7 @@ impl Console {
         session: Entity<Session>,
         stack_frame_list: Entity<StackFrameList>,
         variable_list: Entity<VariableList>,
+        workspace: WeakEntity<Workspace>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -101,8 +107,24 @@ impl Console {
             editor
         });
 
+        let filter_editor = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_placeholder_text(&t!("Filter debug output"), window, cx);
+            editor.set_use_autoclose(false);
+            editor.set_show_gutter(false, cx);
+            editor.set_show_wrap_guides(false, cx);
+            editor.set_show_indent_guides(false, cx);
+            editor
+        });
+
         let _subscriptions = vec![
             cx.subscribe(&stack_frame_list, Self::handle_stack_frame_list_events),
+            cx.subscribe_in(&filter_editor, window, |this, editor, event, window, cx| {
+                if matches!(event, editor::EditorEvent::BuffersEdited { .. }) {
+                    this.filter = editor.read(cx).text(cx);
+                    this.apply_filter(window, cx);
+                }
+            }),
             cx.on_focus(&focus_handle, window, |console, window, cx| {
                 if console.is_running(cx) {
                     console.query_bar.focus_handle(cx).focus(window, cx);
@@ -114,6 +136,10 @@ impl Console {
             session,
             console,
             query_bar,
+            filter_editor,
+            output_lines: Vec::new(),
+            filter: String::new(),
+            workspace,
             variable_list,
             _subscriptions,
             stack_frame_list,
@@ -135,6 +161,31 @@ impl Console {
 
     fn is_running(&self, cx: &Context<Self>) -> bool {
         self.session.read(cx).is_started()
+    }
+
+    fn apply_filter(&mut self, window: &mut Window, cx: &mut App) {
+        let needle = self.filter.trim().to_lowercase();
+        let text = if needle.is_empty() {
+            self.output_lines.join("\n")
+        } else {
+            self.output_lines
+                .iter()
+                .filter(|line| line.to_lowercase().contains(&needle))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let text = if text.is_empty() {
+            text
+        } else {
+            format!("{text}\n")
+        };
+        self.console.update(cx, |editor, cx| {
+            editor.set_read_only(false);
+            editor.set_text(text, window, cx);
+            editor.set_read_only(true);
+            editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
+        });
     }
 
     fn handle_stack_frame_list_events(
@@ -159,6 +210,13 @@ impl Console {
         window: &mut Window,
         cx: &mut App,
     ) -> Task<Result<()>> {
+        for event in &events {
+            self.output_lines.push(event.output.trim_end().to_string());
+        }
+        if !self.filter.trim().is_empty() {
+            self.apply_filter(window, cx);
+            return Task::ready(Ok(()));
+        }
         self.console.update(cx, |_, cx| {
             cx.spawn_in(window, async move |console, cx| {
                 let mut len = console
@@ -374,6 +432,22 @@ impl Console {
         EditorElement::new(&self.console, Self::editor_style(&self.console, cx))
     }
 
+    fn render_filter_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+        EditorElement::new(
+            &self.filter_editor,
+            Self::editor_style(&self.filter_editor, cx),
+        )
+    }
+
+    fn render_toolbar(&self, cx: &Context<Self>) -> impl IntoElement {
+        h_flex()
+            .px_1()
+            .gap_1()
+            .border_b_1()
+            .border_color(cx.theme().colors().border)
+            .child(div().flex_1().min_w_0().child(self.render_filter_bar(cx)))
+    }
+
     fn editor_style(editor: &Entity<Editor>, cx: &Context<Self>) -> EditorStyle {
         let is_read_only = editor.read(cx).read_only(cx);
         let settings = ThemeSettings::get_global(cx);
@@ -456,6 +530,7 @@ impl Render for Console {
             .size_full()
             .border_2()
             .bg(cx.theme().colors().editor_background)
+            .child(self.render_toolbar(cx))
             .child(self.render_console(cx))
             .when(self.is_running(cx), |this| {
                 this.child(Divider::horizontal()).child(

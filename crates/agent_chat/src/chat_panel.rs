@@ -692,7 +692,7 @@ impl Panel for ChatPanel {
     fn set_position(&mut self, position: DockPosition, _: &mut Window, cx: &mut Context<Self>) {
         let dock = match position {
             DockPosition::Left => DockSide::Left,
-            DockPosition::Right | DockPosition::Bottom => DockSide::Right,
+            DockPosition::Right | DockPosition::Bottom | DockPosition::Top => DockSide::Right,
         };
         settings::update_settings_file(<dyn fs::Fs>::global(cx), cx, move |content, _| {
             content.agent_chat.get_or_insert_default().chat_panel_dock = Some(dock);
