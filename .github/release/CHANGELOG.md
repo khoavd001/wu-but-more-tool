@@ -17,6 +17,10 @@ All notable user-facing changes to Wu are listed here, newest first.
 - Add a command to copy selected text with its file path.
 - Fix toasts covering the bottom panel.
 
+## 1.8.2 - 2026-12-14
+
+- Add `make release`, which builds the macOS app and uploads the DMG to GitHub.
+
 ## 1.8.1 - 2026-12-11
 
 - Show the Flutter debug bar on the Wu window when a session starts, including on a second display.
