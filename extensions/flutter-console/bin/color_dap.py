@@ -201,10 +201,44 @@ def show_panel(uri=""):
     os.makedirs(os.path.dirname(PAGE_FILE), exist_ok=True)
     with open(PAGE_FILE, "w", encoding="utf-8") as handle:
         handle.write(page)
+    hide_in_app_webview()
+    launch_devtools_window()
+
+
+def hide_in_app_webview():
     target = os.path.expanduser("~/.config/wu/webview.url")
     os.makedirs(os.path.dirname(target), exist_ok=True)
     with open(target, "w", encoding="utf-8") as handle:
-        handle.write(page)
+        handle.write("hide")
+
+
+def launch_devtools_window():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    source = os.path.join(root, "gui", "DevToolsPanel.swift")
+    binary = os.path.join(root, "bin", "devtools-panel")
+    if not os.path.isfile(source):
+        return
+    source_newer = not os.path.isfile(binary) or os.path.getmtime(source) > os.path.getmtime(
+        binary
+    )
+    if source_newer:
+        subprocess.check_call(
+            [
+                "xcrun",
+                "swiftc",
+                "-O",
+                "-framework",
+                "AppKit",
+                "-framework",
+                "WebKit",
+                "-o",
+                binary,
+                source,
+            ]
+        )
+    if subprocess.run(["pgrep", "-x", "devtools-panel"], stdout=subprocess.DEVNULL).returncode == 0:
+        return
+    subprocess.Popen([binary], start_new_session=True)
 
 
 def remember_devtools(uri):

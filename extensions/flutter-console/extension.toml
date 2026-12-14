@@ -1,0 +1,13 @@
+id = "flutter-console"
+name = "Flutter Console"
+version = "0.1.0"
+schema_version = 1
+description = "Flutter debug adapter that keeps ANSI colors in the debug console."
+repository = "local"
+authors = ["local"]
+
+[lib]
+kind = "Rust"
+version = "0.7.0"
+
+[debug_adapters.Flutter]
