@@ -379,9 +379,11 @@ async fn test_handle_successful_run_in_terminal_reverse_request(
                     .read(cx)
                     .pane_items_status(cx)
                     .get(&DebuggerPaneItem::Terminal),
-                Some(&true)
+                None
             );
-            assert!(running.read(cx).debug_terminal.read(cx).terminal.is_some());
+            assert!(running.read(cx).debug_terminal.read(cx).process.is_some());
+            let terminal_panel = workspace.panel::<TerminalPanel>(cx).unwrap();
+            assert!(terminal_panel.read(cx).pane().unwrap().read(cx).items_len() > 0);
         })
         .unwrap();
 }

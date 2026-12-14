@@ -39,9 +39,12 @@ use i18n::t;
 use language::Buffer;
 use loaded_source_list::LoadedSourceList;
 use module_list::ModuleList;
+use notifications::status_toast::StatusToast;
 use project::{
     DebugScenarioContext, Project, WorktreeId,
-    debugger::session::{self, Session, SessionEvent, SessionStateEvent, ThreadId, ThreadStatus},
+    debugger::session::{
+        self, FlutterReloadKind, Session, SessionEvent, SessionStateEvent, ThreadId, ThreadStatus,
+    },
 };
 use serde_json::Value;
 use settings::Settings;
@@ -53,7 +56,7 @@ use task::{
 use terminal_view::TerminalView;
 use ui::{
     FluentBuilder, IntoElement, Render, StatefulInteractiveElement, Tab, Tooltip, VisibleOnHover,
-    VisualContext, prelude::*,
+    prelude::*,
 };
 use util::ResultExt;
 use variable_list::VariableList;
@@ -698,6 +701,7 @@ pub(crate) fn new_debugger_pane(
 
 pub struct DebugTerminal {
     pub terminal: Option<Entity<TerminalView>>,
+    pub process: Option<Entity<terminal::Terminal>>,
     focus_handle: FocusHandle,
     _subscriptions: [Subscription; 1],
 }
@@ -713,6 +717,7 @@ impl DebugTerminal {
 
         Self {
             terminal: None,
+            process: None,
             focus_handle,
             _subscriptions: [focus_subscription],
         }
@@ -951,6 +956,23 @@ impl RunningState {
                     SessionEvent::RunInTerminal { request, sender } => this
                         .handle_run_in_terminal(request, sender.clone(), window, cx)
                         .detach_and_log_err(cx),
+                    SessionEvent::FlutterReload { kind, done } => {
+                        let message = match (kind, done) {
+                            (FlutterReloadKind::Reload, false) => t!("Hot reloading…"),
+                            (FlutterReloadKind::Reload, true) => t!("Hot reload finished"),
+                            (FlutterReloadKind::Restart, false) => t!("Hot restarting…"),
+                            (FlutterReloadKind::Restart, true) => t!("Hot restart finished"),
+                        };
+                        let dismiss_when_done = *done;
+                        this.workspace
+                            .update(cx, |workspace, cx| {
+                                let toast = StatusToast::new(message, cx, move |this, _| {
+                                    this.auto_dismiss(dismiss_when_done)
+                                });
+                                workspace.toggle_status_toast(toast, cx);
+                            })
+                            .ok();
+                    }
 
                     _ => {}
                 }
@@ -1081,7 +1103,6 @@ impl RunningState {
         let dap_store = project.read(cx).dap_store().downgrade();
         let dap_registry = cx.global::<DapRegistry>().clone();
         let task_store = project.read(cx).task_store().downgrade();
-        let weak_project = project.downgrade();
         let weak_workspace = workspace.downgrade();
         let is_windows = project.read(cx).path_style(cx).is_windows();
         let remote_shell = project
@@ -1210,37 +1231,27 @@ impl RunningState {
                     command_label,
                     command: Some(command),
                     args,
+                    use_new_terminal: true,
+                    allow_concurrent_runs: true,
+                    reveal: task::RevealStrategy::NoFocus,
+                    reveal_target: task::RevealTarget::Dock,
                     ..task.resolved.clone()
                 };
 
                 Workspace::save_for_task(&weak_workspace, task_with_shell.save, cx).await;
 
-                let terminal = project
-                    .update(cx, |project, cx| {
-                        project.create_terminal_task(
-                            task_with_shell.clone(),
-                            cx,
-                        )
-                    }).await?;
-
-                let terminal_view = cx.new_window_entity(|window, cx| {
-                    TerminalView::new(
-                        terminal.clone(),
-                        weak_workspace,
-                        None,
-                        weak_project,
-                        window,
-                        cx,
-                    )
+                let spawned = this.update_in(cx, |this, window, cx| {
+                    Self::spawn_in_terminal_panel(&this.workspace, task_with_shell, window, cx)
                 })?;
-
-                this.update_in(cx, |this, window, cx| {
-                    this.ensure_pane_item(DebuggerPaneItem::Terminal, window, cx);
+                let terminal = spawned
+                    .await?
+                    .upgrade()
+                    .context("debug terminal closed before the build finished")?;
+                this.update(cx, |this, cx| {
                     this.debug_terminal.update(cx, |debug_terminal, cx| {
-                        debug_terminal.terminal = Some(terminal_view);
+                        debug_terminal.process = Some(terminal.clone());
                         cx.notify();
                     });
-                    this.refresh_terminal_toolbars(window, cx);
                 })?;
 
                 let exit_status = terminal
@@ -1298,6 +1309,27 @@ impl RunningState {
                 config,
                 tcp_connection,
             })
+        })
+    }
+
+    fn spawn_in_terminal_panel(
+        workspace: &WeakEntity<Workspace>,
+        task: SpawnInTerminal,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<WeakEntity<terminal::Terminal>>> {
+        let panel = workspace
+            .update(cx, |workspace, cx| {
+                workspace.panel::<terminal_view::terminal_panel::TerminalPanel>(cx)
+            })
+            .ok()
+            .flatten();
+        let Some(panel) = panel else {
+            return Task::ready(Err(anyhow!("terminal panel is unavailable")));
+        };
+        let reveal = task.reveal;
+        panel.update(cx, |panel, cx| {
+            panel.add_terminal_task(task, reveal, window, cx)
         })
     }
 
@@ -1387,26 +1419,18 @@ impl RunningState {
             save: task::SaveStrategy::default(),
         };
 
-        let workspace = self.workspace.clone();
-        let weak_project = project.downgrade();
-
-        let terminal_task =
-            project.update(cx, |project, cx| project.create_terminal_task(kind, cx));
+        let spawned = Self::spawn_in_terminal_panel(&self.workspace, kind, window, cx);
         let terminal_task = cx.spawn_in(window, async move |_, cx| {
-            let terminal = terminal_task.await?;
-
-            let terminal_view = cx.new_window_entity(|window, cx| {
-                TerminalView::new(terminal.clone(), workspace, None, weak_project, window, cx)
-            })?;
-
-            running.update_in(cx, |running, window, cx| {
-                running.ensure_pane_item(DebuggerPaneItem::Terminal, window, cx);
+            let terminal = spawned
+                .await?
+                .upgrade()
+                .context("Terminal was spawned but closed before a PID was available")?;
+            running.update(cx, |running, cx| {
                 running.debug_terminal.update(cx, |debug_terminal, cx| {
-                    debug_terminal.terminal = Some(terminal_view);
+                    debug_terminal.process = Some(terminal.clone());
                     cx.notify();
                 });
-                running.refresh_terminal_toolbars(window, cx);
-            })?;
+            });
 
             terminal.read_with(cx, |terminal, _| {
                 terminal
@@ -1507,26 +1531,6 @@ impl RunningState {
         pane.update(cx, |pane, cx| {
             pane.add_item_inner(sub_view, false, false, false, None, window, cx);
         })
-    }
-
-    fn refresh_terminal_toolbars(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let panes: Vec<Entity<Pane>> = self.panes.panes().into_iter().cloned().collect();
-        for pane in panes {
-            let is_active_terminal = pane.read(cx).active_item().is_some_and(|item| {
-                item.act_as::<SubView>(cx)
-                    .is_some_and(|s| s.read(cx).kind == DebuggerPaneItem::Terminal)
-            });
-            if !is_active_terminal {
-                continue;
-            }
-            pane.update(cx, |pane, cx| {
-                let active = pane.active_item();
-                let toolbar = pane.toolbar().clone();
-                toolbar.update(cx, |toolbar, cx| {
-                    toolbar.set_active_item(active.as_deref(), window, cx);
-                });
-            });
-        }
     }
 
     pub(crate) fn add_pane_item(
@@ -1921,11 +1925,8 @@ impl RunningState {
 
         if is_building {
             self.debug_terminal.update(cx, |terminal, cx| {
-                if let Some(view) = terminal.terminal.as_ref() {
-                    view.update(cx, |view, cx| {
-                        view.terminal()
-                            .update(cx, |terminal, _| terminal.kill_active_task())
-                    })
+                if let Some(process) = terminal.process.as_ref() {
+                    process.update(cx, |terminal, _| terminal.kill_active_task());
                 }
             })
         }
@@ -1972,7 +1973,7 @@ impl RunningState {
         variable_list: &Entity<VariableList>,
         console: &Entity<Console>,
         breakpoints: &Entity<BreakpointList>,
-        debug_terminal: &Entity<DebugTerminal>,
+        _debug_terminal: &Entity<DebugTerminal>,
         dock_axis: Axis,
         subscriptions: &mut HashMap<EntityId, Subscription>,
         window: &mut Window,
@@ -2011,20 +2012,11 @@ impl RunningState {
                 pane_handle.clone(),
                 cx,
             );
-            let terminal = SubView::new(
-                debug_terminal.focus_handle(cx),
-                debug_terminal.clone().into(),
-                DebuggerPaneItem::Terminal,
-                running_state.clone(),
-                pane_handle,
-                cx,
-            );
             pane.update(cx, |this, cx| {
                 this.add_item(Box::new(frames), true, false, None, window, cx);
                 this.add_item(Box::new(breakpoints), true, false, None, window, cx);
                 this.add_item(Box::new(console_view), true, false, None, window, cx);
                 this.add_item(Box::new(variables), true, false, None, window, cx);
-                this.add_item(Box::new(terminal), false, false, None, window, cx);
                 this.activate_item(2, false, false, window, cx);
             });
             subscriptions.insert(
@@ -2087,33 +2079,16 @@ impl RunningState {
             this.activate_item(0, false, false, window, cx);
         });
 
-        let rightmost_pane = new_debugger_pane(workspace.clone(), project, window, cx);
-        let rightmost_terminal = SubView::new(
-            debug_terminal.focus_handle(cx),
-            debug_terminal.clone().into(),
-            DebuggerPaneItem::Terminal,
-            running_state,
-            rightmost_pane.downgrade(),
-            cx,
-        );
-        rightmost_pane.update(cx, |this, cx| {
-            this.add_item(Box::new(rightmost_terminal), false, false, None, window, cx);
-        });
-
-        subscriptions.extend(
-            [&leftmost_pane, &center_pane, &rightmost_pane]
-                .into_iter()
-                .map(|entity| {
-                    (
-                        entity.entity_id(),
-                        cx.subscribe_in(entity, window, Self::handle_pane_event),
-                    )
-                }),
-        );
+        subscriptions.extend([&leftmost_pane, &center_pane].into_iter().map(|entity| {
+            (
+                entity.entity_id(),
+                cx.subscribe_in(entity, window, Self::handle_pane_event),
+            )
+        }));
 
         let group_root = workspace::PaneAxis::new(
             dock_axis.invert(),
-            [leftmost_pane, center_pane, rightmost_pane]
+            [leftmost_pane, center_pane]
                 .into_iter()
                 .map(workspace::Member::Pane)
                 .collect(),
