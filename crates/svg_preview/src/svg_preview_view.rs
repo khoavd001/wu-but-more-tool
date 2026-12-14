@@ -2,6 +2,7 @@ use std::mem;
 use std::path::Path;
 use std::sync::Arc;
 
+use anyhow::Result;
 use file_icons::FileIcons;
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement, Render,
@@ -10,9 +11,10 @@ use gpui::{
 use i18n::t;
 use language::{Buffer, BufferEvent};
 use multi_buffer::MultiBuffer;
-use project::ProjectPath;
+use project::{Project, ProjectEntryId, ProjectItem as _, ProjectPath};
 use ui::prelude::*;
-use workspace::item::Item;
+use workspace::invalid_item_view::InvalidItemView;
+use workspace::item::{Item, ProjectItem};
 use workspace::notifications::NotifyResultExt;
 use workspace::{Pane, Workspace};
 
@@ -364,10 +366,95 @@ impl Item for SvgPreviewView {
     fn tab_content_text(&self, _detail: usize, cx: &App) -> SharedString {
         self.buffer
             .as_ref()
-            .and_then(|svg_path| svg_path.read(cx).file())
-            .map(|name| t!("Preview {name}", name = name.file_name(cx)))
-            .unwrap_or_else(|| t!("SVG Preview"))
+            .and_then(|buffer| buffer.read(cx).file())
+            .map(|file| file.file_name(cx).to_string().into())
+            .unwrap_or_else(|| t!("SVG"))
     }
 
     fn to_item_events(_event: &Self::Event, _f: &mut dyn FnMut(workspace::item::ItemEvent)) {}
+}
+
+pub struct SvgFile {
+    buffer: Entity<Buffer>,
+    path: ProjectPath,
+    entry_id: Option<ProjectEntryId>,
+}
+
+impl project::ProjectItem for SvgFile {
+    fn try_open(
+        project: &Entity<Project>,
+        path: &ProjectPath,
+        cx: &mut App,
+    ) -> Option<Task<Result<Entity<Self>>>> {
+        if !is_svg_project_path(path) {
+            return None;
+        }
+        let project = project.clone();
+        let path = path.clone();
+        Some(cx.spawn(async move |cx| {
+            let entry_id = project.read_with(cx, |project, cx| {
+                project.entry_for_path(&path, cx).map(|entry| entry.id)
+            });
+            let buffer = project
+                .update(cx, |project, cx| project.open_buffer(path.clone(), cx))
+                .await?;
+            Ok(cx.new(|_| SvgFile {
+                buffer,
+                path,
+                entry_id,
+            }))
+        }))
+    }
+
+    fn entry_id(&self, _: &App) -> Option<ProjectEntryId> {
+        self.entry_id
+    }
+
+    fn project_path(&self, _: &App) -> Option<ProjectPath> {
+        Some(self.path.clone())
+    }
+
+    fn is_dirty(&self) -> bool {
+        false
+    }
+}
+
+fn is_svg_project_path(path: &ProjectPath) -> bool {
+    path.path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
+}
+
+impl ProjectItem for SvgPreviewView {
+    type Item = SvgFile;
+
+    fn for_project_item(
+        _project: Entity<Project>,
+        _: Option<&Pane>,
+        item: Entity<SvgFile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let buffer = item.read(cx).buffer.clone();
+        let mut this = Self {
+            focus_handle: cx.focus_handle(),
+            buffer: Some(buffer.clone()),
+            current_svg: None,
+            _buffer_subscription: Some(Self::create_buffer_subscription(&buffer, window, cx)),
+            _workspace_subscription: None,
+            _refresh: Task::ready(()),
+        };
+        this.render_image(window, cx);
+        this
+    }
+
+    fn for_broken_project_item(
+        abs_path: &Path,
+        is_local: bool,
+        error: &anyhow::Error,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<InvalidItemView> {
+        Some(InvalidItemView::new(abs_path, is_local, error, window, cx))
+    }
 }

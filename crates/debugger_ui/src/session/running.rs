@@ -39,7 +39,6 @@ use i18n::t;
 use language::Buffer;
 use loaded_source_list::LoadedSourceList;
 use module_list::ModuleList;
-use notifications::status_toast::StatusToast;
 use project::{
     DebugScenarioContext, Project, WorktreeId,
     debugger::session::{
@@ -957,19 +956,18 @@ impl RunningState {
                         .handle_run_in_terminal(request, sender.clone(), window, cx)
                         .detach_and_log_err(cx),
                     SessionEvent::FlutterReload { kind, done } => {
-                        let message = match (kind, done) {
-                            (FlutterReloadKind::Reload, false) => t!("Hot reloading…"),
-                            (FlutterReloadKind::Reload, true) => t!("Hot reload finished"),
-                            (FlutterReloadKind::Restart, false) => t!("Hot restarting…"),
-                            (FlutterReloadKind::Restart, true) => t!("Hot restart finished"),
-                        };
-                        let dismiss_when_done = *done;
                         this.workspace
                             .update(cx, |workspace, cx| {
-                                let toast = StatusToast::new(message, cx, move |this, _| {
-                                    this.auto_dismiss(dismiss_when_done)
-                                });
-                                workspace.toggle_status_toast(toast, cx);
+                                if *done {
+                                    workspace.hide_corner_progress(cx);
+                                    return;
+                                }
+                                let message = match kind {
+                                    FlutterReloadKind::Reload => t!("Hot reloading…"),
+                                    FlutterReloadKind::Restart => t!("Hot restarting…"),
+                                    FlutterReloadKind::Run => t!("Launching…"),
+                                };
+                                workspace.show_corner_progress(message, cx);
                             })
                             .ok();
                     }
@@ -984,8 +982,13 @@ impl RunningState {
             cx.subscribe(
                 &session,
                 |this, session, event: &SessionStateEvent, cx| match event {
-                    SessionStateEvent::Shutdown if session.read(cx).is_building() => {
-                        this.shutdown(cx);
+                    SessionStateEvent::Shutdown => {
+                        this.workspace
+                            .update(cx, |workspace, cx| workspace.hide_corner_progress(cx))
+                            .ok();
+                        if session.read(cx).is_building() {
+                            this.shutdown(cx);
+                        }
                     }
                     _ => {}
                 },

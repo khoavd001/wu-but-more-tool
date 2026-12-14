@@ -822,12 +822,14 @@ pub enum SessionEvent {
 pub enum FlutterReloadKind {
     Reload,
     Restart,
+    Run,
 }
 
 fn flutter_reload_kind(progress_id: &str) -> Option<FlutterReloadKind> {
     match progress_id {
         "hotReload" => Some(FlutterReloadKind::Reload),
         "hotRestart" => Some(FlutterReloadKind::Restart),
+        "launch" => Some(FlutterReloadKind::Run),
         _ => None,
     }
 }

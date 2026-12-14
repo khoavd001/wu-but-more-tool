@@ -166,6 +166,34 @@ extern "C" fn reset_grip_cursor(this: &Object, _sel: Sel) {
     }
 }
 
+unsafe fn existing_host(window: id) -> id {
+    objc_getAssociatedObject(window, &HOST_KEY as *const u8 as *const c_void)
+}
+
+unsafe fn responder_is_in(responder: id, host: id) -> bool {
+    if responder.is_null() || host.is_null() {
+        return false;
+    }
+    let inside: BOOL = msg_send![responder, isDescendantOf: host];
+    inside == objc::runtime::YES
+}
+
+unsafe fn restore_editor_focus(window: id, content: id) {
+    let Some(class) = objc::runtime::Class::get("GPUIView") else {
+        return;
+    };
+    let subviews: id = msg_send![content, subviews];
+    let count: usize = msg_send![subviews, count];
+    for index in 0..count {
+        let view: id = msg_send![subviews, objectAtIndex: index];
+        let is_editor: BOOL = msg_send![view, isKindOfClass: class];
+        if is_editor == objc::runtime::YES {
+            let _: BOOL = msg_send![window, makeFirstResponder: view];
+            return;
+        }
+    }
+}
+
 unsafe fn tick() {
     let page = read_page();
     let hidden = page.is_empty() || page == "hide";
@@ -178,15 +206,38 @@ unsafe fn tick() {
             continue;
         }
         let content: id = msg_send![window, contentView];
-        let host = host_for(window, content);
+        let host = existing_host(window);
         if hidden {
+            if host.is_null() {
+                continue;
+            }
+            let superview: id = msg_send![host, superview];
+            if superview.is_null() {
+                continue;
+            }
+            let responder: id = msg_send![window, firstResponder];
+            let stolen = responder_is_in(responder, host);
             let _: () = msg_send![host, removeFromSuperview];
+            if stolen || responder.is_null() {
+                restore_editor_focus(window, content);
+            }
             continue;
         }
-        let _: () = msg_send![content, addSubview: host];
-        place(host, content);
-        layout(host);
-        load(host, &page);
+        let host = if host.is_null() {
+            host_for(window, content)
+        } else {
+            host
+        };
+        let superview: id = msg_send![host, superview];
+        if superview.is_null() {
+            let _: () = msg_send![content, addSubview: host];
+            place(host, content);
+            layout(host);
+            load(host, &page);
+            restore_editor_focus(window, content);
+        } else {
+            load(host, &page);
+        }
     }
 }
 

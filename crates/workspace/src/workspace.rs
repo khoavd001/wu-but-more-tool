@@ -1476,6 +1476,7 @@ pub struct Workspace {
     activity_bar: Entity<ActivityBar>,
     pub(crate) modal_layer: Entity<ModalLayer>,
     toast_layer: Entity<ToastLayer>,
+    corner_progress: Option<SharedString>,
     titlebar_item: Option<AnyView>,
     titlebar_focus_handle: FocusHandle,
     region_focus_handles: RegionFocusHandles,
@@ -1912,6 +1913,7 @@ impl Workspace {
             activity_bar,
             modal_layer,
             toast_layer,
+            corner_progress: None,
             titlebar_item: None,
             titlebar_focus_handle: cx.focus_handle(),
             region_focus_handles: RegionFocusHandles::new(cx),
@@ -7337,6 +7339,21 @@ impl Workspace {
         });
     }
 
+    pub fn show_corner_progress(
+        &mut self,
+        message: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.corner_progress = Some(message.into());
+        cx.notify();
+    }
+
+    pub fn hide_corner_progress(&mut self, cx: &mut Context<Self>) {
+        if self.corner_progress.take().is_some() {
+            cx.notify();
+        }
+    }
+
     pub fn toggle_status_toast<V: ToastView>(&mut self, entity: Entity<V>, cx: &mut App) {
         self.toast_layer
             .update(cx, |toast_layer, cx| toast_layer.toggle_toast(cx, entity))
@@ -8797,7 +8814,22 @@ impl Render for Workspace {
                             .left_0()
                             .right_0()
                             .bottom(toast_bottom_offset)
-                            .child(self.toast_layer.clone()),
+                            .child(self.toast_layer.clone())
+                            .children(self.corner_progress.clone().map(|message| {
+                                h_flex()
+                                    .absolute()
+                                    .bottom_3()
+                                    .right_3()
+                                    .elevation_3(cx)
+                                    .gap_2()
+                                    .py_1p5()
+                                    .px_2p5()
+                                    .flex_none()
+                                    .bg(cx.theme().colors().surface_background)
+                                    .shadow_lg()
+                                    .child(ui::SpinnerLabel::new().size(LabelSize::Small))
+                                    .child(Label::new(message).size(LabelSize::Small))
+                            })),
                     ),
             )
     }

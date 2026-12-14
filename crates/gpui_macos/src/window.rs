@@ -284,6 +284,10 @@ unsafe fn build_classes() {
             );
 
             decl.add_method(
+                sel!(acceptsFirstResponder),
+                yes as extern "C" fn(&Object, Sel) -> BOOL,
+            );
+            decl.add_method(
                 sel!(acceptsFirstMouse:),
                 accepts_first_mouse as extern "C" fn(&Object, Sel, id) -> BOOL,
             );
@@ -2890,6 +2894,14 @@ extern "C" fn handle_key_event(this: &Object, native_event: id, key_equivalent: 
 }
 
 extern "C" fn handle_view_event(this: &Object, _: Sel, native_event: id) {
+    unsafe {
+        if native_event.eventType() == NSEventType::NSLeftMouseDown {
+            let window: id = msg_send![this, window];
+            if !window.is_null() {
+                let _: BOOL = msg_send![window, makeFirstResponder: this];
+            }
+        }
+    }
     let window_state = unsafe { get_window_state(this) };
     let weak_window_state = Arc::downgrade(&window_state);
     let mut lock = window_state.as_ref().lock();

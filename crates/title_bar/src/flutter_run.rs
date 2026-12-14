@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, Window, div};
+use i18n::t;
 use task::{DebugScenario, SharedTaskContext};
 use ui::{
     Button, Color, ContextMenu, ContextMenuEntry, IconButton, IconName, IconPosition, IconSize,
@@ -110,6 +111,7 @@ impl TitleBar {
             return;
         };
         workspace.update(cx, |workspace, cx| {
+            workspace.show_corner_progress(t!("Running…"), cx);
             workspace.start_debug_session(
                 scenario,
                 SharedTaskContext::default(),
