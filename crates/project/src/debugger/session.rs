@@ -812,6 +812,24 @@ pub enum SessionEvent {
     DataBreakpointInfo,
     ConsoleOutput,
     HistoricSnapshotSelected,
+    FlutterReload {
+        kind: FlutterReloadKind,
+        done: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum FlutterReloadKind {
+    Reload,
+    Restart,
+}
+
+fn flutter_reload_kind(progress_id: &str) -> Option<FlutterReloadKind> {
+    match progress_id {
+        "hotReload" => Some(FlutterReloadKind::Reload),
+        "hotRestart" => Some(FlutterReloadKind::Restart),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1641,8 +1659,16 @@ impl Session {
             }
             Events::Memory(_) => {}
             Events::Process(_) => {}
-            Events::ProgressEnd(_) => {}
-            Events::ProgressStart(_) => {}
+            Events::ProgressEnd(event) => {
+                if let Some(kind) = flutter_reload_kind(&event.progress_id) {
+                    cx.emit(SessionEvent::FlutterReload { kind, done: true });
+                }
+            }
+            Events::ProgressStart(event) => {
+                if let Some(kind) = flutter_reload_kind(&event.progress_id) {
+                    cx.emit(SessionEvent::FlutterReload { kind, done: false });
+                }
+            }
             Events::ProgressUpdate(_) => {}
             Events::Invalidated(_) => {}
             Events::Other(event) => {

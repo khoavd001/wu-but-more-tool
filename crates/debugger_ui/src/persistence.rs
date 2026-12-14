@@ -52,6 +52,7 @@ impl DebuggerPaneItem {
             DebuggerPaneItem::LoadedSources => capabilities
                 .supports_loaded_sources_request
                 .unwrap_or_default(),
+            DebuggerPaneItem::Terminal => false,
             _ => true,
         }
     }
@@ -260,6 +261,15 @@ pub(crate) fn deserialize_pane_layout(
             )))
         }
         SerializedPaneLayout::Pane(serialized_pane) => {
+            let visible_children: Vec<DebuggerPaneItem> = serialized_pane
+                .children
+                .iter()
+                .copied()
+                .filter(|child| *child != DebuggerPaneItem::Terminal)
+                .collect();
+            if visible_children.is_empty() {
+                return None;
+            }
             let pane = running::new_debugger_pane(workspace.clone(), project.clone(), window, cx);
             subscriptions.insert(
                 pane.entity_id(),
@@ -268,8 +278,7 @@ pub(crate) fn deserialize_pane_layout(
             let running_state = cx.weak_entity();
             let pane_handle = pane.downgrade();
 
-            let sub_views: Vec<_> = serialized_pane
-                .children
+            let sub_views: Vec<_> = visible_children
                 .iter()
                 .map(|child| match child {
                     DebuggerPaneItem::Frames => Box::new(SubView::stack_frame_list(

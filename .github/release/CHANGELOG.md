@@ -12,6 +12,11 @@ All notable user-facing changes to Wu are listed here, newest first.
 - Add a command to copy selected text with its file path.
 - Fix toasts covering the bottom panel.
 
+## 1.8.3 - 2026-12-14
+
+- Show a snackbar when Flutter hot reload or hot restart starts and finishes.
+- Open the debug process in the terminal panel, and drop the empty Terminal tab from the debug dock.
+
 ## 1.8.2 - 2026-12-14
 
 - Add `make release`, which builds the macOS app and uploads the DMG to GitHub.

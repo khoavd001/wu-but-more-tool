@@ -1787,7 +1787,14 @@ impl Render for DebugPanel {
                 let this = this.clone();
                 move |_: &FocusTerminal, window, cx| {
                     this.update(cx, |this, cx| {
-                        this.activate_item(DebuggerPaneItem::Terminal, window, cx);
+                        this.workspace
+                            .update(cx, |workspace, cx| {
+                                workspace
+                                    .focus_panel::<terminal_view::terminal_panel::TerminalPanel>(
+                                        window, cx,
+                                    );
+                            })
+                            .ok();
                     })
                     .ok();
                 }
@@ -2059,9 +2066,8 @@ impl workspace::DebuggerProvider for DebuggerProvider {
 }
 
 fn show_debug_bar() {
-    let path = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(
-        ".config/wu/extensions/flutter-console/show-debug-bar",
-    );
+    let path = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default())
+        .join(".config/wu/extensions/flutter-console/show-debug-bar");
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
