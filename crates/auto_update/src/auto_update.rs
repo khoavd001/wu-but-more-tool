@@ -231,8 +231,10 @@ pub struct ReleaseAsset {
     pub digest: Option<String>,
 }
 
-const GITHUB_RELEASES_API_URL: &str = "https://api.github.com/repos/dstrml/wu/releases";
-const GITHUB_RELEASES_DOWNLOAD_URL: &str = "https://github.com/dstrml/wu/releases/download";
+const GITHUB_RELEASES_API_URL: &str =
+    "https://api.github.com/repos/khoavd001/wu-but-more-tool/releases";
+const GITHUB_RELEASES_DOWNLOAD_URL: &str =
+    "https://github.com/khoavd001/wu-but-more-tool/releases/download";
 
 #[derive(Deserialize)]
 struct GitHubRelease {
@@ -423,19 +425,14 @@ pub fn check(_: &Check, window: &mut Window, cx: &mut App) {
 }
 
 pub fn release_notes_url(cx: &mut App) -> Option<String> {
-    let release_channel = ReleaseChannel::try_global(cx)?;
-    let url = match release_channel {
-        ReleaseChannel::Stable => {
-            let auto_updater = AutoUpdater::get(cx)?;
-            let auto_updater = auto_updater.read(cx);
-            let mut current_version = auto_updater.current_version.clone();
-            current_version.pre = semver::Prerelease::EMPTY;
-            current_version.build = semver::BuildMetadata::EMPTY;
-            format!("https://github.com/dstrml/wu/releases/tag/v{current_version}")
-        }
-        ReleaseChannel::Dev => "https://github.com/dstrml/wu/commits/main/".to_string(),
-    };
-    Some(url)
+    ReleaseChannel::try_global(cx)?;
+    let auto_updater = AutoUpdater::get(cx)?;
+    let mut current_version = auto_updater.read(cx).current_version.clone();
+    current_version.pre = semver::Prerelease::EMPTY;
+    current_version.build = semver::BuildMetadata::EMPTY;
+    Some(format!(
+        "https://github.com/khoavd001/wu-but-more-tool/releases/tag/v{current_version}"
+    ))
 }
 
 pub fn view_release_notes(_: &ViewReleaseNotes, cx: &mut App) -> Option<()> {
@@ -1616,7 +1613,7 @@ mod tests {
                 async move {
                     let response = Response::builder();
                     Ok(match req.uri().path() {
-                        "/repos/dstrml/wu/releases/latest" => {
+                        "/repos/khoavd001/wu-but-more-tool/releases/latest" => {
                             let (version, download) = if release_available {
                                 ("0.100.1", "new-download")
                             } else {
@@ -1723,7 +1720,7 @@ mod tests {
         assert_eq!(
             url.as_deref(),
             Some(
-                "https://github.com/dstrml/wu/releases/download/v1.5.0/wu-remote-server-linux-x86_64.gz"
+                "https://github.com/khoavd001/wu-but-more-tool/releases/download/v1.5.0/wu-remote-server-linux-x86_64.gz"
             ),
             "no updater is set up here, so a release lookup would have failed"
         );
@@ -1746,7 +1743,7 @@ mod tests {
                 async move {
                     let response = Response::builder();
                     Ok(match path.as_str() {
-                        "/dstrml/wu/releases/download/v1.5.0/wu-remote-server-linux-x86_64.gz" => {
+                        "/khoavd001/wu-but-more-tool/releases/download/v1.5.0/wu-remote-server-linux-x86_64.gz" => {
                             response.status(200).body("<remote server>".into())
                         }
                         _ => response
@@ -1789,8 +1786,8 @@ mod tests {
         assert_eq!(
             *requested_paths.lock(),
             [
-                "/repos/dstrml/wu/releases/tags/v1.5.0",
-                "/dstrml/wu/releases/download/v1.5.0/wu-remote-server-linux-x86_64.gz",
+                "/repos/khoavd001/wu-but-more-tool/releases/tags/v1.5.0",
+                "/khoavd001/wu-but-more-tool/releases/download/v1.5.0/wu-remote-server-linux-x86_64.gz",
             ]
         );
 
