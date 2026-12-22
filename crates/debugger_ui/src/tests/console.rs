@@ -157,6 +157,36 @@ async fn test_handle_output_event(executor: BackgroundExecutor, cx: &mut TestApp
             );
         })
         .unwrap();
+
+    let console = running_state.read_with(cx, |state, _| state.console().clone());
+    console.update_in(cx, |console, window, cx| console.clear_output(window, cx));
+    cx.run_until_parked();
+    console.read_with(cx, |console, cx| {
+        assert_eq!(console.editor().read(cx).text(cx), "");
+    });
+
+    client
+        .fake_event(dap::messages::Events::Output(dap::OutputEvent {
+            category: Some(dap::OutputEventCategory::Stdout),
+            output: "Output after clearing".to_string(),
+            data: None,
+            variables_reference: None,
+            source: None,
+            line: None,
+            column: None,
+            group: None,
+            location_reference: None,
+        }))
+        .await;
+    cx.run_until_parked();
+    running_state.update(cx, |_, cx| cx.refresh_windows());
+    cx.run_until_parked();
+    console.read_with(cx, |console, cx| {
+        assert_eq!(
+            console.editor().read(cx).text(cx),
+            "Output after clearing\n"
+        );
+    });
 }
 
 #[gpui::test]
