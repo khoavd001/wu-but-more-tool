@@ -30,7 +30,7 @@ use dap::{
     client::SessionId,
     debugger_settings::DebuggerSettings,
 };
-use diagnostics::ProjectDiagnosticsEditor;
+use diagnostics::ProblemsView;
 use futures::{SinkExt, channel::mpsc};
 use gpui::{
     Action as _, AnyView, App, AppContext, Axis, Entity, EntityId, EventEmitter, FocusHandle,
@@ -91,7 +91,7 @@ pub struct RunningState {
     pub(crate) scenario: Option<DebugScenario>,
     pub(crate) scenario_context: Option<DebugScenarioContext>,
     memory_view: Entity<MemoryView>,
-    diagnostics: Entity<ProjectDiagnosticsEditor>,
+    diagnostics: Entity<ProblemsView>,
 }
 
 impl RunningState {
@@ -903,7 +903,7 @@ impl RunningState {
         );
 
         let diagnostics = cx.new(|cx| {
-            ProjectDiagnosticsEditor::new(true, project.clone(), workspace.clone(), window, cx)
+            ProblemsView::new(project.clone(), workspace.clone(), window, cx)
         });
 
         let _subscriptions = vec![
@@ -1994,7 +1994,7 @@ impl RunningState {
         console: &Entity<Console>,
         breakpoints: &Entity<BreakpointList>,
         _debug_terminal: &Entity<DebugTerminal>,
-        diagnostics: &Entity<ProjectDiagnosticsEditor>,
+        diagnostics: &Entity<ProblemsView>,
         dock_axis: Axis,
         subscriptions: &mut HashMap<EntityId, Subscription>,
         window: &mut Window,

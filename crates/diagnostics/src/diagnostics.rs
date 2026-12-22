@@ -3,6 +3,9 @@ mod toolbar_controls;
 
 mod buffer_diagnostics;
 mod diagnostic_renderer;
+mod problems_view;
+
+pub use problems_view::ProblemsView;
 
 #[cfg(test)]
 mod diagnostics_tests;

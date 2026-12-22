@@ -2,7 +2,7 @@ use anyhow::Context as _;
 use collections::HashMap;
 use dap::{Capabilities, adapters::DebugAdapterName};
 use db::kvp::KeyValueStore;
-use diagnostics::ProjectDiagnosticsEditor;
+use diagnostics::ProblemsView;
 use gpui::{Axis, Context, Entity, EntityId, Focusable, Subscription, WeakEntity, Window};
 use i18n::t;
 use project::Project;
@@ -218,7 +218,7 @@ pub(crate) fn deserialize_pane_layout(
     loaded_sources: &Entity<LoadedSourceList>,
     terminal: &Entity<DebugTerminal>,
     memory_view: &Entity<MemoryView>,
-    diagnostics: &Entity<ProjectDiagnosticsEditor>,
+    diagnostics: &Entity<ProblemsView>,
     subscriptions: &mut HashMap<EntityId, Subscription>,
     window: &mut Window,
     cx: &mut Context<RunningState>,
