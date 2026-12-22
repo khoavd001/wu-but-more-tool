@@ -6,6 +6,7 @@ All notable user-facing changes to Wu are listed here, newest first.
 
 - Fix editor gutter diffs for git-crypt files in trusted worktrees.
 - Show only unstaged changes in the file diff.
+- Fix Attach to Running Container using the Windows Docker in a WSL window.
 - Fix SSH connections failing when GitHub rate-limits.
 - Fix extensions not finding programs on Windows when `PATH` is lowercase.
 - Handle apostrophes in Windows install path.
