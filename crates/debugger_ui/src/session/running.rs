@@ -30,6 +30,7 @@ use dap::{
     client::SessionId,
     debugger_settings::DebuggerSettings,
 };
+use diagnostics::ProjectDiagnosticsEditor;
 use futures::{SinkExt, channel::mpsc};
 use gpui::{
     Action as _, AnyView, App, AppContext, Axis, Entity, EntityId, EventEmitter, FocusHandle,
@@ -90,6 +91,7 @@ pub struct RunningState {
     pub(crate) scenario: Option<DebugScenario>,
     pub(crate) scenario_context: Option<DebugScenarioContext>,
     memory_view: Entity<MemoryView>,
+    diagnostics: Entity<ProjectDiagnosticsEditor>,
 }
 
 impl RunningState {
@@ -900,6 +902,10 @@ impl RunningState {
             cx,
         );
 
+        let diagnostics = cx.new(|cx| {
+            ProjectDiagnosticsEditor::new(true, project.clone(), workspace.clone(), window, cx)
+        });
+
         let _subscriptions = vec![
             cx.on_app_quit(move |this, cx| {
                 let shutdown = this
@@ -1010,6 +1016,7 @@ impl RunningState {
                 &loaded_source_list,
                 &debug_terminal,
                 &memory_view,
+                &diagnostics,
                 &mut pane_close_subscriptions,
                 window,
                 cx,
@@ -1027,6 +1034,7 @@ impl RunningState {
                 &console,
                 &breakpoint_list,
                 &debug_terminal,
+                &diagnostics,
                 dock_axis,
                 &mut pane_close_subscriptions,
                 window,
@@ -1039,6 +1047,7 @@ impl RunningState {
 
         Self {
             memory_view,
+            diagnostics,
             session,
             workspace,
             project: weak_project,
@@ -1516,6 +1525,14 @@ impl RunningState {
                 host_pane,
                 cx,
             )),
+            DebuggerPaneItem::Problems => Box::new(SubView::new(
+                self.diagnostics.focus_handle(cx),
+                self.diagnostics.clone().into(),
+                item_kind,
+                running_state,
+                host_pane,
+                cx,
+            )),
         }
     }
 
@@ -1977,6 +1994,7 @@ impl RunningState {
         console: &Entity<Console>,
         breakpoints: &Entity<BreakpointList>,
         _debug_terminal: &Entity<DebugTerminal>,
+        diagnostics: &Entity<ProjectDiagnosticsEditor>,
         dock_axis: Axis,
         subscriptions: &mut HashMap<EntityId, Subscription>,
         window: &mut Window,
@@ -2007,6 +2025,14 @@ impl RunningState {
                 pane_handle.clone(),
                 cx,
             );
+            let problems = SubView::new(
+                diagnostics.focus_handle(cx),
+                diagnostics.clone().into(),
+                DebuggerPaneItem::Problems,
+                running_state.clone(),
+                pane_handle.clone(),
+                cx,
+            );
             let variables = SubView::new(
                 variable_list.focus_handle(cx),
                 variable_list.clone().into(),
@@ -2019,6 +2045,7 @@ impl RunningState {
                 this.add_item(Box::new(frames), true, false, None, window, cx);
                 this.add_item(Box::new(breakpoints), true, false, None, window, cx);
                 this.add_item(Box::new(console_view), true, false, None, window, cx);
+                this.add_item(Box::new(problems), true, false, None, window, cx);
                 this.add_item(Box::new(variables), true, false, None, window, cx);
                 this.activate_item(2, false, false, window, cx);
             });
@@ -2066,6 +2093,14 @@ impl RunningState {
             center_pane_handle.clone(),
             cx,
         );
+        let center_problems = SubView::new(
+            diagnostics.focus_handle(cx),
+            diagnostics.clone().into(),
+            DebuggerPaneItem::Problems,
+            running_state.clone(),
+            center_pane_handle.clone(),
+            cx,
+        );
         let center_variables = SubView::new(
             variable_list.focus_handle(cx),
             variable_list.clone().into(),
@@ -2077,7 +2112,7 @@ impl RunningState {
 
         center_pane.update(cx, |this, cx| {
             this.add_item(Box::new(center_console), true, false, None, window, cx);
-
+            this.add_item(Box::new(center_problems), true, false, None, window, cx);
             this.add_item(Box::new(center_variables), true, false, None, window, cx);
             this.activate_item(0, false, false, window, cx);
         });

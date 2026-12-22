@@ -73,7 +73,7 @@ pub fn init(cx: &mut App) {
     cx.observe_new(BufferDiagnosticsEditor::register).detach();
 }
 
-pub(crate) struct ProjectDiagnosticsEditor {
+pub struct ProjectDiagnosticsEditor {
     pub project: Entity<Project>,
     workspace: WeakEntity<Workspace>,
     focus_handle: FocusHandle,
@@ -162,7 +162,7 @@ impl ProjectDiagnosticsEditor {
         workspace.register_action(Self::deploy);
     }
 
-    fn new(
+    pub fn new(
         include_warnings: bool,
         project_handle: Entity<Project>,
         workspace: WeakEntity<Workspace>,

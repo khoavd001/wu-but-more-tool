@@ -2,6 +2,7 @@ use anyhow::Context as _;
 use collections::HashMap;
 use dap::{Capabilities, adapters::DebugAdapterName};
 use db::kvp::KeyValueStore;
+use diagnostics::ProjectDiagnosticsEditor;
 use gpui::{Axis, Context, Entity, EntityId, Focusable, Subscription, WeakEntity, Window};
 use i18n::t;
 use project::Project;
@@ -19,6 +20,7 @@ use crate::session::running::{
 #[derive(Clone, Hash, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) enum DebuggerPaneItem {
     Console,
+    Problems,
     Variables,
     BreakpointList,
     Frames,
@@ -32,6 +34,7 @@ impl DebuggerPaneItem {
     pub(crate) fn all() -> &'static [DebuggerPaneItem] {
         static VARIANTS: &[DebuggerPaneItem] = &[
             DebuggerPaneItem::Console,
+            DebuggerPaneItem::Problems,
             DebuggerPaneItem::Variables,
             DebuggerPaneItem::BreakpointList,
             DebuggerPaneItem::Frames,
@@ -60,6 +63,7 @@ impl DebuggerPaneItem {
     pub(crate) fn to_shared_string(self) -> SharedString {
         match self {
             DebuggerPaneItem::Console => t!("Console"),
+            DebuggerPaneItem::Problems => t!("Problems"),
             DebuggerPaneItem::Variables => t!("Variables"),
             DebuggerPaneItem::BreakpointList => t!("Breakpoints"),
             DebuggerPaneItem::Frames => t!("Frames"),
@@ -74,6 +78,7 @@ impl DebuggerPaneItem {
             DebuggerPaneItem::Console => {
                 t!("Displays program output and allows manual input of debugger commands")
             }
+            DebuggerPaneItem::Problems => t!("Shows workspace errors and warnings"),
             DebuggerPaneItem::Variables => {
                 t!("Shows current values of local and global variables in the current stack frame")
             }
@@ -213,6 +218,7 @@ pub(crate) fn deserialize_pane_layout(
     loaded_sources: &Entity<LoadedSourceList>,
     terminal: &Entity<DebugTerminal>,
     memory_view: &Entity<MemoryView>,
+    diagnostics: &Entity<ProjectDiagnosticsEditor>,
     subscriptions: &mut HashMap<EntityId, Subscription>,
     window: &mut Window,
     cx: &mut Context<RunningState>,
@@ -238,6 +244,7 @@ pub(crate) fn deserialize_pane_layout(
                     loaded_sources,
                     terminal,
                     memory_view,
+                    diagnostics,
                     subscriptions,
                     window,
                     cx,
@@ -261,12 +268,19 @@ pub(crate) fn deserialize_pane_layout(
             )))
         }
         SerializedPaneLayout::Pane(serialized_pane) => {
-            let visible_children: Vec<DebuggerPaneItem> = serialized_pane
+            let mut visible_children: Vec<DebuggerPaneItem> = serialized_pane
                 .children
                 .iter()
                 .copied()
                 .filter(|child| *child != DebuggerPaneItem::Terminal)
                 .collect();
+            if let Some(console_idx) = visible_children
+                .iter()
+                .position(|child| *child == DebuggerPaneItem::Console)
+                && !visible_children.contains(&DebuggerPaneItem::Problems)
+            {
+                visible_children.insert(console_idx + 1, DebuggerPaneItem::Problems);
+            }
             if visible_children.is_empty() {
                 return None;
             }
@@ -338,6 +352,14 @@ pub(crate) fn deserialize_pane_layout(
                         memory_view.focus_handle(cx),
                         memory_view.clone().into(),
                         DebuggerPaneItem::MemoryView,
+                        running_state.clone(),
+                        pane_handle.clone(),
+                        cx,
+                    )),
+                    DebuggerPaneItem::Problems => Box::new(SubView::new(
+                        diagnostics.focus_handle(cx),
+                        diagnostics.clone().into(),
+                        DebuggerPaneItem::Problems,
                         running_state.clone(),
                         pane_handle.clone(),
                         cx,
