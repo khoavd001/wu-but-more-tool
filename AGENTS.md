@@ -155,6 +155,16 @@ Release Notes:
 - N/A
 ```
 
+# Definition of done
+
+A task that changes app code is not done until every step below is complete, in this order. Changes that do not affect the app binary (docs, rules) only need step 1.
+
+1. **Pushed, with a PR.** `main` rejects direct pushes, so commit to a feature branch, push it, and open or update a PR into `main` on `khoavd001/wu-but-more-tool`. Pass `--repo khoavd001/wu-but-more-tool` to `gh`. Confirm that the PR's last commit equals the local `HEAD`.
+2. **Installed app is the latest.** Build the release from that same commit with a clean working tree and install it to `/Applications/Wu.app`. Confirm with `cmp` that the installed `Contents/MacOS/wu` matches the staged, signed binary. If a DMG is released, confirm that the asset's `updatedAt` is from this build.
+3. **Build output removed.** Only after steps 1 and 2 are confirmed and no build is running, delete this repository's `target/` and `/tmp/wu-release-*`. Do not delete anything else, including `~/.cargo` and other projects' caches. If a step failed, keep the build output until it is fixed.
+
+End the final report with the status of all three: the PR link and commit, the installed build's commit and time, and the free disk space after cleanup. Report any step that was skipped or failed as not done.
+
 # Rules Hygiene
 
 These rules are read by every agent session. Keep them high-signal.

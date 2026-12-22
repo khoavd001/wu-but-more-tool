@@ -188,6 +188,23 @@ impl Console {
         });
     }
 
+    pub(crate) fn clear_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Dropping the in-flight update keeps it from inserting output at stale offsets.
+        self.update_output_task.take();
+        self.last_token = self.session.read(cx).output(self.last_token).1;
+        self.output_lines.clear();
+        self.console.update(cx, |editor, cx| {
+            editor.clear_highlights_with(
+                &mut |key| matches!(key, HighlightKey::ConsoleAnsiHighlight(_)),
+                cx,
+            );
+            editor.set_read_only(false);
+            editor.clear(window, cx);
+            editor.set_read_only(true);
+        });
+        cx.notify();
+    }
+
     fn handle_stack_frame_list_events(
         &mut self,
         _: Entity<StackFrameList>,
@@ -446,6 +463,13 @@ impl Console {
             .border_b_1()
             .border_color(cx.theme().colors().border)
             .child(div().flex_1().min_w_0().child(self.render_filter_bar(cx)))
+            .child(
+                IconButton::new("clear-console", IconName::Eraser)
+                    .icon_size(IconSize::Small)
+                    .disabled(self.output_lines.is_empty())
+                    .tooltip(Tooltip::text(t!("Clear Console")))
+                    .on_click(cx.listener(|this, _, window, cx| this.clear_output(window, cx))),
+            )
     }
 
     fn editor_style(editor: &Entity<Editor>, cx: &Context<Self>) -> EditorStyle {

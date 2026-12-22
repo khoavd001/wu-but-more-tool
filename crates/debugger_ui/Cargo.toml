@@ -34,6 +34,7 @@ dap.workspace = true
 dap_adapters = { workspace = true, optional = true }
 db.workspace = true
 debugger_tools.workspace = true
+diagnostics.workspace = true
 editor.workspace = true
 file_icons.workspace = true
 futures.workspace = true
