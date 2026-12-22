@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 use gpui::{
     App, Context, IntoElement, ParentElement, Render, SharedString, Styled, WeakEntity, Window, div,
@@ -130,33 +129,33 @@ impl Render for FlutterDevice {
             return div().hidden();
         }
         let this = cx.weak_entity();
-        let devices = self.devices.clone();
-        let selected_id = self.selected_id.clone();
-        let error = self.error.clone();
         div().child(
             PopoverMenu::new("flutter-device-menu")
                 .menu(move |window, cx| {
                     let this = this.clone();
-                    let devices = devices.clone();
-                    let selected_id = selected_id.clone();
-                    let error = error.clone();
+                    let (devices, selected_id, error, refreshing) = this
+                        .update(cx, |device, cx| {
+                            device.refresh(cx);
+                            (
+                                device.devices.clone(),
+                                device.selected_id.clone(),
+                                device.error.clone(),
+                                device.refreshing,
+                            )
+                        })
+                        .ok()?;
                     Some(ContextMenu::build(window, cx, move |menu, _, _| {
                         device_menu(
                             menu,
                             &devices,
                             selected_id.as_deref(),
                             error.as_deref(),
+                            refreshing,
                             &this,
                         )
                     }))
                 })
                 .anchor(gpui::Anchor::BottomRight)
-                .on_open({
-                    let this = cx.weak_entity();
-                    Rc::new(move |_window, cx| {
-                        this.update(cx, |this, cx| this.refresh(cx));
-                    })
-                })
                 .trigger(
                     Button::new("flutter-device", self.button_label())
                         .label_size(LabelSize::Small)
@@ -185,9 +184,12 @@ fn device_menu(
     devices: &[ListedDevice],
     selected_id: Option<&str>,
     error: Option<&str>,
+    refreshing: bool,
     this: &WeakEntity<FlutterDevice>,
 ) -> ContextMenu {
-    if devices.is_empty() {
+    if refreshing {
+        menu = menu.entry("Searching for devices…", None, |_, _| {});
+    } else if devices.is_empty() {
         let message = error.unwrap_or("No devices").to_string();
         menu = menu.entry(message, None, |_, _| {});
     }
