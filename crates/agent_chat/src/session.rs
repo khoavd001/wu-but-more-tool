@@ -1000,6 +1000,10 @@ impl PendingQuestion {
             .unwrap_or_default()
     }
 
+    pub fn agent_is_waiting(&self) -> bool {
+        self.responder.is_some()
+    }
+
     /// A tool permission request from the harness, not an agent question that happens to look like one.
     fn is_tool_permission(&self) -> bool {
         self.is_permission()
@@ -1300,13 +1304,22 @@ impl AgentSession {
     }
 
     fn must_stay_loaded(&self) -> bool {
-        self.run.is_some() || self.working || self.has_unsaved_changes()
+        self.run.is_some()
+            || self.working
+            || !self.pending_questions.is_empty()
+            || self.has_unsaved_changes()
+    }
+
+    fn agent_is_waiting(&self) -> bool {
+        self.pending_questions
+            .iter()
+            .any(PendingQuestion::agent_is_waiting)
     }
 
     fn run_is_quiet(&self) -> bool {
         self.run.as_ref().is_some_and(|run| !run.stopping())
             && !self.working
-            && self.pending_questions.is_empty()
+            && !self.agent_is_waiting()
             && self.background_tasks.is_empty()
             && self.known_tasks.is_empty()
             && self.queue.is_empty()
@@ -1610,6 +1623,7 @@ impl AgentSession {
             skills: skills.clone(),
         };
         self.transcript.truncate(index);
+        self.pending_questions.clear();
         self.metadata.dropped_prompt = self.editable_prompt.take();
         if self.last_user_index().is_none() && self.metadata.title == title_from(&prompt.text) {
             self.metadata.title.clear();
@@ -1681,7 +1695,8 @@ impl AgentSession {
             self.metadata.title = title_from(&prompt.text);
         }
         self.transcript.push_user(
-            prompt.text.clone(),
+            agent_harness::codex::readable_prompt(&prompt.text)
+                .unwrap_or_else(|| prompt.text.clone()),
             prompt.attachments.clone(),
             prompt.skills.clone(),
         );
@@ -1782,7 +1797,8 @@ impl AgentSession {
     }
 
     fn turn_stopped_in_place(&mut self, status: DoneStatus, cx: &mut Context<Self>) {
-        self.pending_questions.clear();
+        self.pending_questions
+            .retain(|pending| !pending.agent_is_waiting());
         match self.prompt_after_stop.take() {
             Some(prompt) if !self.deleted => {
                 self.working = true;
@@ -1806,14 +1822,22 @@ impl AgentSession {
         else {
             return;
         };
-        let mut pending = self.pending_questions.remove(index);
+        let pending = self.pending_questions.remove(index);
         cx.dismiss_system_notification(&self.metadata.id);
-        if let Some(responder) = pending.responder.take()
-            && responder.send(answers).is_err()
+        if let Some(responder) = pending.responder {
+            if responder.send(answers).is_err() {
+                log::debug!("agent stopped waiting for an answer");
+            }
+        } else if let Some(reply) =
+            agent_harness::codex::question_reply(&pending.questions, &answers)
         {
-            log::debug!("agent stopped waiting for an answer");
+            self.deliver(reply.into(), cx);
         }
         cx.notify();
+    }
+
+    pub fn dismiss_question(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.answer(id, Vec::new(), cx);
     }
 
     fn drop_withdrawn_questions(&mut self, cx: &mut Context<Self>) {
@@ -2040,7 +2064,7 @@ impl AgentSession {
                         }
                     })
                     .detach();
-                    self.push_question(questions, relay_tx, cx);
+                    self.push_question(questions, Some(relay_tx), cx);
                 }
                 RunInput::Ended => return ControlFlow::Break(()),
             }
@@ -2071,7 +2095,8 @@ impl AgentSession {
         self.run = None;
         self.background_tasks.clear();
         self.known_tasks.clear();
-        self.pending_questions.clear();
+        self.pending_questions
+            .retain(|pending| !pending.agent_is_waiting());
         self.cancel_running_tools();
         for subagent in self.subagents.values_mut() {
             subagent.transcript.cancel_running_tools();
@@ -2132,23 +2157,28 @@ impl AgentSession {
     fn push_question(
         &mut self,
         questions: Vec<UserInputQuestion>,
-        responder: tokio::sync::oneshot::Sender<Vec<UserInputAnswer>>,
+        responder: Option<tokio::sync::oneshot::Sender<Vec<UserInputAnswer>>>,
         cx: &mut Context<Self>,
     ) {
         if questions.is_empty() {
-            if responder.send(Vec::new()).is_err() {
+            if responder.is_some_and(|responder| responder.send(Vec::new()).is_err()) {
                 log::debug!("agent stopped waiting for an answer");
             }
             return;
         }
         let pending = PendingQuestion {
             questions,
-            responder: Some(responder),
+            responder,
         };
         // The harness may have asked just before the switch to a mode that skips prompts.
         let approve = pending.is_tool_permission() && self.skips_prompts();
         let id = pending.id().to_string();
-        self.pending_questions.push(pending);
+        let index = self
+            .pending_questions
+            .iter()
+            .position(|other| pending.agent_is_waiting() && !other.agent_is_waiting())
+            .unwrap_or(self.pending_questions.len());
+        self.pending_questions.insert(index, pending);
         if approve {
             self.answer_permission(&id, true, cx);
             return;
@@ -2385,6 +2415,7 @@ impl AgentSession {
             AgentEvent::AvailableCommands { commands } => {
                 cx.emit(SessionEvent::CommandsReported(commands));
             }
+            AgentEvent::QuestionsAsked { questions } => self.push_question(questions, None, cx),
             AgentEvent::Usage { .. }
             | AgentEvent::InputRequested { .. }
             | AgentEvent::InputResolved { .. }
@@ -3251,7 +3282,8 @@ impl AgentStore {
 
     fn has_agent_working_unattended(&self, cx: &App) -> bool {
         self.live.values().any(|session| {
-            session.read(cx).agent_activity() == Some(workspace::AgentActivity::Working)
+            let session = session.read(cx);
+            session.working && !session.deleted && !session.agent_is_waiting()
         })
     }
 
@@ -4767,6 +4799,83 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    async fn optional_questions_outlive_the_turn_and_are_answered_by_message(
+        cx: &mut TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let store = new_store(directory.path(), cx);
+        let session = store.update(cx, |store, cx| {
+            store.create_session(AgentKind::Codex, directory.path().to_path_buf(), cx)
+        });
+        let question = |id: &str| UserInputQuestion {
+            id: id.into(),
+            header: "Codex question".into(),
+            question: "Who can edit?".into(),
+            options: vec!["Admins only".into(), "Everyone".into()],
+            multi_select: false,
+            prefill: None,
+            multiline: false,
+            accepts_typed_answer: true,
+        };
+        let pending_ids = |session: &AgentSession| -> Vec<String> {
+            session
+                .pending_questions()
+                .iter()
+                .map(|pending| pending.id().to_string())
+                .collect()
+        };
+        let (steering, mut steered) = tokio::sync::mpsc::channel(4);
+        let (responder, _answer) = tokio::sync::oneshot::channel();
+        session.update(cx, |session, cx| {
+            session.working = true;
+            session.run = Some(ActiveRun {
+                steering,
+                interrupt: CancellationToken::new(),
+                stopping_turn: false,
+                stop_acknowledged: None,
+                stop_timeout: None,
+                permission: tokio::sync::watch::channel(PermissionMode::Ask).0,
+                _events: Task::ready(()),
+            });
+            for id in ["first", "second"] {
+                session.apply_event(
+                    AgentEvent::QuestionsAsked {
+                        questions: vec![question(id)],
+                    },
+                    cx,
+                );
+            }
+            session.push_question(vec![question("blocking")], Some(responder), cx);
+            assert_eq!(pending_ids(session), ["blocking", "first", "second"]);
+
+            session.turn_stopped_in_place(DoneStatus::Completed, cx);
+            assert_eq!(pending_ids(session), ["first", "second"]);
+            assert!(session.must_stay_loaded());
+
+            session.dismiss_question("first", cx);
+            assert!(!session.is_working());
+            assert_eq!(pending_ids(session), ["second"]);
+
+            session.answer(
+                "second",
+                vec![UserInputAnswer {
+                    question_id: "second".into(),
+                    labels: vec!["Admins only".into()],
+                }],
+                cx,
+            );
+            assert!(session.pending_questions().is_empty());
+            assert!(session.is_working());
+        });
+        let Ok(Steer::Message(message)) = steered.try_recv() else {
+            panic!("the answer should reach the agent");
+        };
+        assert!(message.prompt.contains(r#""questionItemId":"second""#));
+        assert!(steered.try_recv().is_err());
+        assert_eq!(user_texts(&session, cx), ["> Who can edit?\n\nAdmins only"]);
+    }
+
+    #[gpui::test]
     async fn withdrawn_questions_leave_the_picker(cx: &mut TestAppContext) {
         let directory = tempfile::tempdir().expect("temporary directory");
         let store = new_store(directory.path(), cx);
@@ -5490,10 +5599,11 @@ done
         cx.run_until_parked();
         assert_eq!(cx.active_idle_sleep_preventions(), 1);
 
+        let (responder, _answer) = tokio::sync::oneshot::channel();
         session.update(cx, |session, cx| {
             session.pending_questions.push(PendingQuestion {
                 questions: Vec::new(),
-                responder: None,
+                responder: Some(responder),
             });
             cx.notify();
         });

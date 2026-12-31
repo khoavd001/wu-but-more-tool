@@ -852,6 +852,11 @@ impl ChatView {
                 bounds.size.height * QUESTION_OPTIONS_FRACTION
             });
         let question_focus = self.question_focus.clone();
+        let close_label = if pending.agent_is_waiting() {
+            t!("Stop")
+        } else {
+            t!("Dismiss")
+        };
         let mut key_context = KeyContext::default();
         key_context.add("AgentQuestion");
         if AgentChatSettings::get_global(cx).send_with == AgentChatSendKey::ModifierEnter {
@@ -971,18 +976,19 @@ impl ChatView {
                                     .cursor_pointer()
                                     .text_size(ui(13.))
                                     .text_color(colors.text_muted)
-                                    .hover(move |style| {
-                                        style.bg(back_hover).text_color(colors.text)
+                                    .hover(move |style| style.bg(back_hover).text_color(colors.text))
+                                    .tooltip({
+                                        let close_label = close_label.clone();
+                                        move |_, cx| {
+                                            Tooltip::for_action_in(
+                                                close_label.clone(),
+                                                &Stop,
+                                                &question_focus,
+                                                cx,
+                                            )
+                                        }
                                     })
-                                    .tooltip(move |_, cx| {
-                                        Tooltip::for_action_in(
-                                            t!("Stop"),
-                                            &Stop,
-                                            &question_focus,
-                                            cx,
-                                        )
-                                    })
-                                    .child(t!("Stop"))
+                                    .child(close_label)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.stop(&Stop, window, cx)
                                     })),
