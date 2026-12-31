@@ -430,6 +430,31 @@ async fn test_diff_boundary_anchors(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_diff_hunks_in_range_includes_created_file(cx: &mut TestAppContext) {
+    let buffer = cx.new(|cx| Buffer::local("line 1\nline 2\nline 3\n", cx));
+    let diff = cx.new(|cx| BufferDiff::new(&buffer.read(cx).text_snapshot(), None, None, cx));
+    let snapshot = buffer.read_with(cx, |buffer, _| buffer.text_snapshot());
+    diff.update(cx, |diff, cx| diff.set_base_text(None, snapshot, cx))
+        .await;
+
+    let multibuffer = cx.new(|cx| {
+        let mut multibuffer = MultiBuffer::singleton(buffer.clone(), cx);
+        multibuffer.add_diff(diff.clone(), cx);
+        multibuffer
+    });
+
+    let hunks = multibuffer.read_with(cx, |multibuffer, cx| {
+        multibuffer
+            .snapshot(cx)
+            .diff_hunks_in_range(Point::new(0, 0)..Point::MAX)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(hunks[0].status().kind, DiffHunkStatusKind::Added);
+    assert_eq!(hunks[0].row_range, MultiBufferRow(0)..MultiBufferRow(3));
+}
+
+#[gpui::test]
 async fn test_diff_hunks_in_range(cx: &mut TestAppContext) {
     let base_text = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n";
     let text = "one\nfour\nseven\n";

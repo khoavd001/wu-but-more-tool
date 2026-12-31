@@ -91,8 +91,9 @@ impl RenderOnce for Tab {
         } else {
             colors.text_muted
         };
-        let selected_background = colors.tab_active_background;
-        let hover_background = selected_background.opacity(0.6);
+        let selected_background = colors.element_selected;
+        let selected_border = colors.border_focused;
+        let hover_background = colors.element_hover;
 
         let has_end_slot = self.end_slot.is_some();
         let slot_layer = || {
@@ -138,8 +139,12 @@ impl RenderOnce for Tab {
             .map(|this| {
                 if self.selected {
                     this.bg(selected_background)
+                        .border_1()
+                        .border_color(selected_border)
                 } else {
-                    this.hover(|style| style.bg(hover_background))
+                    this.border_1()
+                        .border_color(colors.border_transparent)
+                        .hover(|style| style.bg(hover_background).text_color(colors.text))
                 }
             })
             .map(|this| match self.close_side {

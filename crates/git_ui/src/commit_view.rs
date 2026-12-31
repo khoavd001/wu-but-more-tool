@@ -3,8 +3,7 @@ use buffer_diff::BufferDiff;
 use collections::HashMap;
 use editor::{
     Addon, Editor, EditorEvent, EditorSettings, HiddenDiffHunkRenderer, MultiBuffer,
-    SelectionEffects, SplittableEditor, hover_markdown_style, multibuffer_context_lines,
-    scroll::Autoscroll,
+    SplittableEditor, hover_markdown_style, multibuffer_context_lines,
 };
 use futures_lite::future::yield_now;
 use git::repository::{CommitDetails, RepoPath};
@@ -28,7 +27,7 @@ use markdown::{Markdown, MarkdownElement};
 use multi_buffer::PathKey;
 use project::{
     Project, ProjectPath, WorktreeId,
-    git_store::{CommitDiff, Repository, UnshallowState},
+    git_store::{CommitDiff, CommitFile, Repository, UnshallowState},
 };
 use settings::{DiffViewStyle, Settings};
 use std::{
@@ -77,6 +76,10 @@ pub fn init(cx: &mut App) {
 
 pub struct CommitView {
     commit: CommitDetails,
+    files: Arc<[CommitFile]>,
+    selected_file_index: Option<usize>,
+    loaded_path: Option<PathKey>,
+    file_list_scroll_handle: ScrollHandle,
     editor: Entity<SplittableEditor>,
     message: Entity<Markdown>,
     message_expanded: bool,
@@ -307,8 +310,8 @@ impl CommitView {
             repo,
             workspace,
             None,
-            None,
             Some(path),
+            None,
             false,
             window,
             cx,
@@ -326,6 +329,33 @@ impl CommitView {
         window: &mut Window,
         cx: &mut App,
     ) {
+        if !ignore_shallow_boundary && let Some(workspace_entity) = workspace.upgrade() {
+            let target_path = file_filter.clone().or_else(|| scroll_to.clone());
+            let activated = workspace_entity.update(cx, |workspace, cx| {
+                let pane = workspace.active_pane();
+                pane.update(cx, |pane, cx| {
+                    let existing = pane.items().enumerate().find_map(|(ix, item)| {
+                        let view = item.downcast::<CommitView>()?;
+                        (view.read(cx).commit.sha == commit_sha).then_some((ix, view))
+                    });
+                    if let Some((ix, existing)) = existing {
+                        pane.activate_item(ix, true, true, window, cx);
+                        if let Some(target_path) = target_path {
+                            existing.update(cx, |view, cx| {
+                                view.select_file_by_path(&target_path, window, cx);
+                            });
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                })
+            });
+            if activated {
+                return;
+            }
+        }
+
         let commit_diff = repo
             .update(cx, |repo, cx| {
                 repo.load_commit_diff(commit_sha.clone(), ignore_shallow_boundary, cx)
@@ -340,13 +370,8 @@ impl CommitView {
                 let commit_diff = commit_diff?;
                 let commit_details = commit_details?;
                 let (commit_diff, commit_details) = futures::join!(commit_diff, commit_details);
-                let mut commit_diff = commit_diff.log_err()?;
+                let commit_diff = commit_diff.log_err()?;
                 let commit_details = commit_details.log_err()?;
-
-                // Filter to specific file if requested
-                if let Some(ref filter_path) = file_filter {
-                    commit_diff.files.retain(|f| &f.path == filter_path);
-                }
 
                 let repo = repo.upgrade()?;
 
@@ -373,18 +398,11 @@ impl CommitView {
 
                         let pane = workspace.active_pane();
                         pane.update(cx, |pane, cx| {
-                            let ix = pane.items().position(|item| {
-                                let commit_view = item.downcast::<CommitView>();
-                                commit_view
-                                    .is_some_and(|view| view.read(cx).commit.sha == commit_sha)
+                            let existing = pane.items().enumerate().find_map(|(ix, item)| {
+                                let view = item.downcast::<CommitView>()?;
+                                (view.read(cx).commit.sha == commit_sha).then_some((ix, view))
                             });
-                            if let Some(ix) = ix {
-                                let existing = pane
-                                    .items()
-                                    .filter_map(|item| item.downcast::<CommitView>())
-                                    .find(|view| view.read(cx).commit.sha == commit_sha)
-                                    .unwrap();
-
+                            if let Some((ix, existing)) = existing {
                                 pane.remove_item(existing.item_id(), false, false, window, cx);
                                 pane.add_item(
                                     Box::new(commit_view),
@@ -419,20 +437,21 @@ impl CommitView {
     ) -> Self {
         let language_registry = project.read(cx).languages().clone();
         let is_shallow_boundary = commit_diff.is_shallow_boundary;
+        let files: Arc<[CommitFile]> = commit_diff.files.into();
+        let initial_index = file_filter
+            .as_ref()
+            .or(scroll_to.as_ref())
+            .and_then(|target| files.iter().position(|file| &file.path == target))
+            .or_else(|| (!files.is_empty()).then_some(0));
+
         let multibuffer = cx.new(|cx| {
             let mut multibuffer = MultiBuffer::new(Capability::ReadOnly);
             multibuffer.set_all_diff_hunks_expanded(cx);
             multibuffer
         });
 
-        let message = cx.new(|cx| {
-            Markdown::new(
-                commit.message.clone(),
-                Some(language_registry.clone()),
-                None,
-                cx,
-            )
-        });
+        let message =
+            cx.new(|cx| Markdown::new(commit.message.clone(), Some(language_registry), None, cx));
 
         let editor = cx.new(|cx| {
             let editor = SplittableEditor::new(
@@ -452,173 +471,6 @@ impl CommitView {
 
             editor
         });
-        let commit_sha = Arc::<str>::from(commit.sha.as_ref());
-
-        let repository_clone = repository.clone();
-        let project_clone = project.clone();
-
-        let load_diff_task = cx.spawn_in(window, async move |this, cx| {
-            let mut binary_buffer_ids: HashSet<language::BufferId> = HashSet::default();
-            let mut file_statuses: HashMap<language::BufferId, FileStatus> = HashMap::default();
-
-            for file in commit_diff.files {
-                let is_scroll_target = scroll_to.as_ref() == Some(&file.path);
-                let is_created = file.old_text.is_none();
-                let is_deleted = file.new_text.is_none();
-                let raw_new_text = file.new_text.unwrap_or_default();
-                let raw_old_text = file.old_text;
-
-                let is_binary = file.is_binary;
-
-                let new_text = if is_binary {
-                    t!("(binary file not shown)").to_string()
-                } else {
-                    raw_new_text
-                };
-                let old_text = if is_binary { None } else { raw_old_text };
-                let worktree_id = repository_clone
-                    .read_with(cx, |repository, cx| {
-                        worktree_id_for_repo_path(
-                            repository,
-                            project_clone.read(cx),
-                            &file.path,
-                            cx,
-                        )
-                    })
-                    .context("project has no worktrees")?;
-                let short_sha = commit_sha
-                    .get(0..git::SHORT_SHA_LENGTH)
-                    .unwrap_or(&commit_sha);
-                let file_name = file
-                    .path
-                    .file_name()
-                    .map(|name| name.to_string())
-                    .unwrap_or_else(|| file.path.display(PathStyle::local()).to_string());
-                let display_name = format!("{short_sha} - {file_name}");
-
-                let file = Arc::new(GitBlob {
-                    path: file.path.clone(),
-                    is_deleted,
-                    is_binary,
-                    worktree_id,
-                    display_name,
-                }) as Arc<dyn language::File>;
-
-                let buffer = build_buffer(new_text, file, &language_registry, cx).await?;
-                let buffer_id = cx.update(|_, cx| buffer.read(cx).remote_id())?;
-
-                let status_code = if is_created {
-                    StatusCode::Added
-                } else if is_deleted {
-                    StatusCode::Deleted
-                } else {
-                    StatusCode::Modified
-                };
-                file_statuses.insert(
-                    buffer_id,
-                    FileStatus::Tracked(TrackedStatus {
-                        index_status: status_code,
-                        worktree_status: StatusCode::Unmodified,
-                    }),
-                );
-
-                if is_binary {
-                    binary_buffer_ids.insert(buffer_id);
-                }
-
-                let buffer_diff = if is_binary {
-                    cx.update(|_, cx| {
-                        let snapshot = buffer.read(cx).snapshot();
-                        cx.new(|cx| {
-                            BufferDiff::new_unchanged(
-                                &snapshot,
-                                snapshot.language().cloned(),
-                                Some(language_registry.clone()),
-                                cx,
-                            )
-                        })
-                    })?
-                } else {
-                    build_buffer_diff(old_text, &buffer, &language_registry, cx).await?
-                };
-
-                let (excerpt_ranges, path) = cx.update(|_, cx| {
-                    let snapshot = buffer.read(cx).snapshot();
-                    let path = PathKey::with_sort_prefix(
-                        FILE_NAMESPACE_SORT_PREFIX,
-                        snapshot.file().unwrap().path().clone(),
-                    );
-                    let ranges = if is_binary {
-                        vec![language::Point::zero()..snapshot.max_point()]
-                    } else {
-                        let diff_snapshot = buffer_diff.read(cx).snapshot(cx);
-                        let mut hunks = diff_snapshot.hunks(&snapshot).peekable();
-                        if hunks.peek().is_none() {
-                            vec![language::Point::zero()..snapshot.max_point()]
-                        } else {
-                            hunks
-                                .map(|hunk| hunk.buffer_range.to_point(&snapshot))
-                                .collect::<Vec<_>>()
-                        }
-                    };
-                    (ranges, path)
-                })?;
-
-                // Batch the insertion of excerpts and yield between batches, to avoid blocking the main thread when a single file has many hunks.
-                const EXCERPT_BATCH_SIZE: usize = 10;
-                let total = excerpt_ranges.len();
-                let mut batch_end = 0;
-                while batch_end < total {
-                    let is_first_batch = batch_end == 0;
-                    batch_end = (batch_end + EXCERPT_BATCH_SIZE).min(total);
-                    let ranges = excerpt_ranges[..batch_end].to_vec();
-                    this.update_in(cx, |this, window, cx| {
-                        this.editor.update(cx, |editor, cx| {
-                            editor.update_excerpts_for_path(
-                                path.clone(),
-                                buffer.clone(),
-                                ranges,
-                                multibuffer_context_lines(cx),
-                                buffer_diff.clone(),
-                                cx,
-                            );
-                            if is_first_batch && editor.diff_view_style() == DiffViewStyle::Split {
-                                editor.split(window, cx);
-                            }
-                        });
-                    })?;
-                    if batch_end < total {
-                        yield_now().await;
-                    }
-                }
-                if is_scroll_target {
-                    this.update_in(cx, |this, window, cx| {
-                        this.scroll_to_path(&path, window, cx)
-                    })?;
-                }
-            }
-
-            this.update(cx, |this, cx| {
-                let commit_view = cx.weak_entity();
-                this.editor.update(cx, |editor, cx| {
-                    editor.rhs_editor().update(cx, |editor, _cx| {
-                        editor.register_addon(CommitDiffAddon {
-                            file_statuses,
-                            commit_view,
-                        });
-                    });
-                });
-                if !binary_buffer_ids.is_empty() {
-                    this.editor.update(cx, |editor, cx| {
-                        editor.rhs_editor().update(cx, |editor, cx| {
-                            editor.fold_buffers(binary_buffer_ids, cx);
-                        });
-                    });
-                }
-            })?;
-
-            anyhow::Ok(())
-        });
 
         let snapshot = repository.read(cx).snapshot();
         let remote_url = snapshot
@@ -635,8 +487,12 @@ impl CommitView {
             })
         });
 
-        Self {
+        let mut this = Self {
             commit,
+            files,
+            selected_file_index: None,
+            loaded_path: None,
+            file_list_scroll_handle: ScrollHandle::new(),
             editor,
             message,
             message_expanded: false,
@@ -649,24 +505,311 @@ impl CommitView {
             remote,
             is_shallow_boundary,
             file_filter,
-            _load_diff_task: load_diff_task,
+            _load_diff_task: Task::ready(Ok(())),
+        };
+
+        if let Some(index) = initial_index {
+            this.select_file(index, window, cx);
+        }
+
+        this
+    }
+
+    pub fn select_file_by_path(
+        &mut self,
+        path: &RepoPath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(index) = self.files.iter().position(|file| &file.path == path) {
+            self.select_file(index, window, cx);
         }
     }
 
-    fn scroll_to_path(&self, path: &PathKey, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(position) = self.multibuffer.read(cx).location_for_path(path, cx) else {
+    pub fn select_file(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = self.files.get(index) else {
             return;
         };
-        self.editor.update(cx, |editor, cx| {
-            editor.rhs_editor().update(cx, |editor, cx| {
-                editor.change_selections(
-                    SelectionEffects::scroll(Autoscroll::top_relative(0.)),
-                    window,
-                    cx,
-                    |selections| selections.select_ranges([position..position]),
+        if self.selected_file_index == Some(index) && self.loaded_path.is_some() {
+            return;
+        }
+
+        if let Some(prev_path) = self.loaded_path.take() {
+            self.editor.update(cx, |editor, cx| {
+                editor.remove_excerpts_for_path(prev_path, cx);
+            });
+        }
+
+        let file_path = file.path.clone();
+        let raw_old_text = file.old_text.clone();
+        let raw_new_text = file.new_text.clone();
+        let is_binary = file.is_binary;
+        let is_created = raw_old_text.is_none();
+        let is_deleted = raw_new_text.is_none();
+
+        let target_path =
+            PathKey::with_sort_prefix(FILE_NAMESPACE_SORT_PREFIX, file_path.as_ref().clone());
+        self.selected_file_index = Some(index);
+        self.loaded_path = Some(target_path);
+
+        let commit_sha = Arc::<str>::from(self.commit.sha.as_ref());
+        let language_registry = self.project.read(cx).languages().clone();
+        let repository_clone = self.repository.clone();
+        let project_clone = self.project.clone();
+
+        self._load_diff_task = cx.spawn_in(window, async move |this, cx| {
+            let mut binary_buffer_ids: HashSet<language::BufferId> = HashSet::default();
+            let mut file_statuses: HashMap<language::BufferId, FileStatus> = HashMap::default();
+
+            let new_text = if is_binary {
+                t!("(binary file not shown)").to_string()
+            } else {
+                raw_new_text.unwrap_or_default()
+            };
+            let old_text = if is_binary { None } else { raw_old_text };
+            let worktree_id = repository_clone
+                .read_with(cx, |repository, cx| {
+                    worktree_id_for_repo_path(repository, project_clone.read(cx), &file_path, cx)
+                })
+                .context("project has no worktrees")?;
+            let short_sha = commit_sha
+                .get(0..git::SHORT_SHA_LENGTH)
+                .unwrap_or(&commit_sha);
+            let file_name = file_path
+                .file_name()
+                .map(|name| name.to_string())
+                .unwrap_or_else(|| file_path.display(PathStyle::local()).to_string());
+            let display_name = format!("{short_sha} - {file_name}");
+
+            let file = Arc::new(GitBlob {
+                path: file_path.clone(),
+                is_deleted,
+                is_binary,
+                worktree_id,
+                display_name,
+            }) as Arc<dyn language::File>;
+
+            let buffer = build_buffer(new_text, file, &language_registry, cx).await?;
+            let buffer_id = cx.update(|_, cx| buffer.read(cx).remote_id())?;
+
+            let status_code = if is_created {
+                StatusCode::Added
+            } else if is_deleted {
+                StatusCode::Deleted
+            } else {
+                StatusCode::Modified
+            };
+            file_statuses.insert(
+                buffer_id,
+                FileStatus::Tracked(TrackedStatus {
+                    index_status: status_code,
+                    worktree_status: StatusCode::Unmodified,
+                }),
+            );
+
+            if is_binary {
+                binary_buffer_ids.insert(buffer_id);
+            }
+
+            let buffer_diff = if is_binary {
+                cx.update(|_, cx| {
+                    let snapshot = buffer.read(cx).snapshot();
+                    cx.new(|cx| {
+                        BufferDiff::new_unchanged(
+                            &snapshot,
+                            snapshot.language().cloned(),
+                            Some(language_registry.clone()),
+                            cx,
+                        )
+                    })
+                })?
+            } else {
+                build_buffer_diff(old_text, &buffer, &language_registry, cx).await?
+            };
+
+            let (excerpt_ranges, path) = cx.update(|_, cx| {
+                let snapshot = buffer.read(cx).snapshot();
+                let path = PathKey::with_sort_prefix(
+                    FILE_NAMESPACE_SORT_PREFIX,
+                    file_path.as_ref().clone(),
                 );
-            })
+                let ranges = if is_binary {
+                    vec![language::Point::zero()..snapshot.max_point()]
+                } else {
+                    let diff_snapshot = buffer_diff.read(cx).snapshot(cx);
+                    let mut hunks = diff_snapshot.hunks(&snapshot).peekable();
+                    if hunks.peek().is_none() {
+                        vec![language::Point::zero()..snapshot.max_point()]
+                    } else {
+                        hunks
+                            .map(|hunk| hunk.buffer_range.to_point(&snapshot))
+                            .collect::<Vec<_>>()
+                    }
+                };
+                (ranges, path)
+            })?;
+
+            const EXCERPT_BATCH_SIZE: usize = 10;
+            let total = excerpt_ranges.len();
+            let mut batch_end = 0;
+            while batch_end < total {
+                let is_first_batch = batch_end == 0;
+                batch_end = (batch_end + EXCERPT_BATCH_SIZE).min(total);
+                let ranges = excerpt_ranges[..batch_end].to_vec();
+                this.update_in(cx, |this, window, cx| {
+                    this.editor.update(cx, |editor, cx| {
+                        editor.update_excerpts_for_path(
+                            path.clone(),
+                            buffer.clone(),
+                            ranges,
+                            multibuffer_context_lines(cx),
+                            buffer_diff.clone(),
+                            cx,
+                        );
+                        if is_first_batch && editor.diff_view_style() == DiffViewStyle::Split {
+                            editor.split(window, cx);
+                        }
+                    });
+                })?;
+                if batch_end < total {
+                    yield_now().await;
+                }
+            }
+
+            this.update_in(cx, |this, window, cx| {
+                let commit_view = cx.weak_entity();
+                this.editor.update(cx, |editor, cx| {
+                    editor.rhs_editor().update(cx, |editor, _cx| {
+                        editor.register_addon(CommitDiffAddon {
+                            file_statuses,
+                            commit_view,
+                        });
+                    });
+                });
+                if !binary_buffer_ids.is_empty() {
+                    this.editor.update(cx, |editor, cx| {
+                        editor.rhs_editor().update(cx, |editor, cx| {
+                            editor.fold_buffers(binary_buffer_ids, cx);
+                        });
+                    });
+                }
+                this.editor.update(cx, |editor, cx| {
+                    editor.rhs_editor().update(cx, |editor, cx| {
+                        editor.set_scroll_position(gpui::point(0., 0.), window, cx);
+                    });
+                });
+            })?;
+
+            anyhow::Ok(())
         });
+
+        cx.notify();
+    }
+
+    fn render_file_list(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let header_label = if self.files.len() == 1 {
+            t!("1 Changed File")
+        } else {
+            t!("{count} Changed Files", count = self.files.len())
+        };
+        let selected_index = self.selected_file_index;
+        let selected_bg = cx.theme().colors().element_selected;
+        let hover_bg = cx.theme().colors().element_hover;
+        let border_color = cx.theme().colors().border_variant;
+
+        v_flex()
+            .w(px(240.))
+            .flex_none()
+            .h_full()
+            .border_r_1()
+            .border_color(border_color)
+            .child(
+                h_flex()
+                    .px_2p5()
+                    .py_1p5()
+                    .border_b_1()
+                    .border_color(border_color)
+                    .child(
+                        Label::new(header_label)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    ),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(
+                        div()
+                            .id("commit-file-list")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.file_list_scroll_handle)
+                            .child(v_flex().py_1().children(self.files.iter().enumerate().map(
+                                |(ix, file)| {
+                                    let is_selected = selected_index == Some(ix);
+                                    let (status_badge, status_color) =
+                                        match (&file.old_text, &file.new_text) {
+                                            (None, Some(_)) => ("A", Color::Created),
+                                            (Some(_), None) => ("D", Color::Deleted),
+                                            _ => ("M", Color::Modified),
+                                        };
+                                    let full_path =
+                                        file.path.display(PathStyle::local()).to_string();
+                                    let file_name = file
+                                        .path
+                                        .file_name()
+                                        .map(|name| name.to_string())
+                                        .unwrap_or_else(|| full_path.clone());
+                                    let parent_dir =
+                                        file.path.parent().filter(|parent| !parent.is_empty()).map(
+                                            |parent| parent.display(PathStyle::local()).to_string(),
+                                        );
+
+                                    h_flex()
+                                        .id(("commit-file-entry", ix))
+                                        .w_full()
+                                        .px_2p5()
+                                        .py_1()
+                                        .gap_1p5()
+                                        .cursor_pointer()
+                                        .when(is_selected, |this| this.bg(selected_bg))
+                                        .hover(move |style| style.bg(hover_bg))
+                                        .tooltip(Tooltip::text(full_path))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.select_file(ix, window, cx);
+                                        }))
+                                        .child(
+                                            Label::new(status_badge)
+                                                .size(LabelSize::XSmall)
+                                                .color(status_color),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .gap_1()
+                                                .child(
+                                                    Label::new(file_name)
+                                                        .size(LabelSize::Small)
+                                                        .truncate(),
+                                                )
+                                                .when_some(parent_dir, |this, dir| {
+                                                    this.child(
+                                                        Label::new(dir)
+                                                            .size(LabelSize::XSmall)
+                                                            .color(Color::Muted)
+                                                            .truncate(),
+                                                    )
+                                                }),
+                                        )
+                                },
+                            ))),
+                    )
+                    .vertical_scrollbar_for(&self.file_list_scroll_handle, window, cx),
+            )
     }
 
     fn render_shallow_boundary_notice(&self, cx: &App) -> impl IntoElement {
@@ -1504,6 +1647,10 @@ impl Item for CommitView {
             });
             Self {
                 editor,
+                files: self.files.clone(),
+                selected_file_index: self.selected_file_index,
+                loaded_path: self.loaded_path.clone(),
+                file_list_scroll_handle: ScrollHandle::new(),
                 message,
                 message_expanded: self.message_expanded,
                 message_scroll_handle: ScrollHandle::new(),
@@ -1532,10 +1679,21 @@ impl Render for CommitView {
             .size_full()
             .bg(cx.theme().colors().editor_background)
             .child(self.render_header(window, cx))
-            .when(
-                !self.editor.read(cx).rhs_editor().read(cx).is_empty(cx),
-                |this| this.child(div().flex_grow(1.).child(self.editor.clone())),
-            )
+            .when(!self.is_shallow_boundary, |this| {
+                this.child(
+                    h_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .when(!self.files.is_empty(), |this| {
+                            this.child(self.render_file_list(window, cx))
+                        })
+                        .child(div().flex_1().min_w_0().h_full().when(
+                            !self.editor.read(cx).rhs_editor().read(cx).is_empty(cx),
+                            |this| this.child(self.editor.clone()),
+                        )),
+                )
+            })
             .when(self.is_shallow_boundary, |this| {
                 this.child(self.render_shallow_boundary_notice(cx))
             })
@@ -1677,6 +1835,139 @@ fn stash_matches_index(sha: &str, stash_index: usize, repo: &Repository) -> bool
 
 #[cfg(test)]
 mod tests {
+    #[gpui::test]
+    async fn test_commit_view_shows_single_file_and_switches(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            crate::init(cx);
+        });
+
+        let fs = project::FakeFs::new(cx.executor());
+        fs.insert_tree(
+            std::path::Path::new("/project"),
+            serde_json::json!({
+                ".git": {},
+                "a.rs": "fn a() {}
+            ",
+                "b.rs": "fn b() {}
+            ",
+            }),
+        )
+        .await;
+
+        let project = Project::test(fs, [std::path::Path::new("/project")], cx).await;
+        cx.run_until_parked();
+
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+
+        let repo = project
+            .read_with(cx, |project, cx| project.active_repository(cx))
+            .expect("repository should exist");
+
+        let commit = CommitDetails {
+            sha: "1111111111111111111111111111111111111111".into(),
+            message: "Multi-file commit".into(),
+            commit_timestamp: 1_700_000_000,
+            author_name: "Test User".into(),
+            author_email: "test@example.com".into(),
+        };
+        let commit_diff = CommitDiff {
+            files: vec![
+                CommitFile {
+                    path: RepoPath::new("a.rs").expect("valid path"),
+                    old_text: Some(
+                        "fn a() { 1 }
+"
+                        .into(),
+                    ),
+                    new_text: Some(
+                        "fn a() { 2 }
+"
+                        .into(),
+                    ),
+                    is_binary: false,
+                },
+                CommitFile {
+                    path: RepoPath::new("b.rs").expect("valid path"),
+                    old_text: Some(
+                        "fn b() { 1 }
+"
+                        .into(),
+                    ),
+                    new_text: Some(
+                        "fn b() { 2 }
+"
+                        .into(),
+                    ),
+                    is_binary: false,
+                },
+            ],
+            is_shallow_boundary: false,
+        };
+
+        let commit_view = cx.update(|window, cx| {
+            let workspace_weak = workspace.downgrade();
+            cx.new(|cx| {
+                CommitView::new(
+                    commit,
+                    commit_diff,
+                    repo,
+                    project.clone(),
+                    workspace.clone(),
+                    workspace_weak,
+                    None,
+                    None,
+                    None,
+                    window,
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+
+        commit_view.read_with(cx, |view, cx| {
+            assert_eq!(view.files.len(), 2);
+            assert_eq!(view.selected_file_index, Some(0));
+            let buffers = view.multibuffer.read(cx).all_buffers();
+            assert_eq!(buffers.len(), 1, "only the selected file should be loaded");
+            let file_path = buffers
+                .into_iter()
+                .next()
+                .and_then(|buffer| buffer.read(cx).file().map(|file| file.path().clone()));
+            assert_eq!(
+                file_path.as_deref(),
+                Some(RepoPath::new("a.rs").expect("valid path").as_ref().as_ref())
+            );
+        });
+
+        commit_view.update_in(cx, |view, window, cx| {
+            view.select_file(1, window, cx);
+        });
+        cx.run_until_parked();
+
+        commit_view.read_with(cx, |view, cx| {
+            assert_eq!(view.selected_file_index, Some(1));
+            let buffers = view.multibuffer.read(cx).all_buffers();
+            assert_eq!(
+                buffers.len(),
+                1,
+                "switching files should keep only one file loaded"
+            );
+            let file_path = buffers
+                .into_iter()
+                .next()
+                .and_then(|buffer| buffer.read(cx).file().map(|file| file.path().clone()));
+            assert_eq!(
+                file_path.as_deref(),
+                Some(RepoPath::new("b.rs").expect("valid path").as_ref().as_ref())
+            );
+        });
+    }
+
     use super::*;
     use gpui::{EmptyView, TestAppContext};
     use indoc::indoc;

@@ -2936,10 +2936,6 @@ impl MultiBuffer {
                     let edit_anchor_range = buffer_snapshot.anchor_before(edit_buffer_start)
                         ..buffer_snapshot.anchor_after(edit_buffer_end);
                     for hunk in diff.hunks_intersecting_range(edit_anchor_range, buffer_snapshot) {
-                        if hunk.is_created_file() && !all_diff_hunks_expanded {
-                            continue;
-                        }
-
                         let hunk_buffer_range = hunk.buffer_range.to_offset(buffer_snapshot);
                         if hunk_buffer_range.start < excerpt_buffer_start {
                             log::trace!("skipping hunk that starts before excerpt");
@@ -3490,16 +3486,13 @@ impl MultiBufferSnapshot {
                         .map(move |hunk| (hunk, buffer, false)),
                 )
             };
-            Some(iter.filter_map(|(hunk, buffer, is_inverted)| {
-                if hunk.is_created_file() && !self.all_diff_hunks_expanded {
-                    return None;
-                }
+            Some(iter.map(|(hunk, buffer, is_inverted)| {
                 let range = if is_inverted {
                     hunk.diff_base_byte_range.to_point(&buffer)
                 } else {
                     hunk.range.clone()
                 };
-                Some((range, (hunk, is_inverted)))
+                (range, (hunk, is_inverted))
             }))
         })
         .filter_map(move |(range, (hunk, is_inverted), excerpt)| {
