@@ -4,10 +4,18 @@ All notable user-facing changes to Wu are listed here, newest first.
 
 ## Unreleased
 
+- Fix reversed Arabic text on Windows.
+- Show the picker for Codex's async questions.
+- Add a setting to disable extension auto-updates.
+- Fix input method resetting on window switch on X11.
+- Open another folder in the connected container or server.
+
 - Fix editor gutter diffs for git-crypt files in trusted worktrees.
 - Show only unstaged changes in the file diff.
 - Fix Attach to Running Container using the Windows Docker in a WSL window.
 - Fix a new default Claude model showing as "Default (recommended)" in the model picker.
+- Fix Cmd+Delete not discarding a file diff in the git panel.
+- Reduce redraws in the agent chat.
 - Fix SSH connections failing when GitHub rate-limits.
 - Fix extensions not finding programs on Windows when `PATH` is lowercase.
 - Handle apostrophes in Windows install path.
