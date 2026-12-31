@@ -4,6 +4,9 @@ All notable user-facing changes to Wu are listed here, newest first.
 
 ## Unreleased
 
+## 1.8.4 - 2026-12-31
+
+- Add filter search, severity toggles, active-file filter, and expand/collapse all controls to the Problems panel.
 - Fix reversed Arabic text on Windows.
 - Show the picker for Codex's async questions.
 - Add a setting to disable extension auto-updates.
